@@ -1,5 +1,6 @@
-"""A payment with its biller service, fee rule and wallet: the row every payments test needs."""
+"""The catalog rows, payments and inquiries every payments test needs."""
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -10,15 +11,15 @@ from paylink.accounts import service as accounts
 from paylink.accounts.models import AccountHolder
 from paylink.catalog.models import Biller, BillerService
 from paylink.fees.models import FeeRule
-from paylink.payments.models import Payment
+from paylink.payments.models import Inquiry, Payment
 
 AMOUNT = Decimal("350.00")
 FEE = Decimal("2.50")
 TOTAL = Decimal("352.50")
 
 
-def build_payment(db: Session, holder: AccountHolder, status: str = "INITIATED") -> Payment:
-    """A payment with the catalog rows it needs; the status is set directly, not transitioned."""
+def build_catalog(db: Session) -> tuple[BillerService, FeeRule]:
+    """An ElectroCo electricity service and the fixed 2.50 fee rule that quotes it."""
     suffix = uuid4().hex[:8]
     biller = Biller(
         code=f"ELECTROCO-{suffix}",
@@ -50,6 +51,13 @@ def build_payment(db: Session, holder: AccountHolder, status: str = "INITIATED")
 
     db.add(fee_rule)
     db.flush()
+
+    return biller_service, fee_rule
+
+
+def build_payment(db: Session, holder: AccountHolder, status: str = "INITIATED") -> Payment:
+    """A payment with the catalog rows it needs; the status is set directly, not transitioned."""
+    biller_service, fee_rule = build_catalog(db)
 
     payment = Payment(
         reference=uuid4().hex,
@@ -85,3 +93,35 @@ def make_payment(db: Session):
 def payment(make_payment, sara: AccountHolder) -> Payment:
     """Sara's payment, as it looks while the biller is processing it."""
     return make_payment(sara, status="SENT_TO_BILLER")
+
+
+@pytest.fixture
+def make_inquiry(db: Session):
+    """make_inquiry(holder, expires_in=...): a bill preview of 350.00 + 2.50 = 352.50."""
+
+    def make(
+        holder: AccountHolder,
+        *,
+        amount: Decimal = AMOUNT,
+        fee: Decimal = FEE,
+        expires_in: timedelta = timedelta(minutes=5),
+    ) -> Inquiry:
+        biller_service, fee_rule = build_catalog(db)
+        inquiry = Inquiry(
+            account_holder_id=holder.id,
+            biller_service_id=biller_service.id,
+            input_fields={"meterNumber": "123"},
+            amount_due=amount,
+            service_fee=fee,
+            total=amount + fee,
+            fee_rule_id=fee_rule.id,
+            fee_snapshot={"fee_type": "FIXED", "fixed_amount": str(fee)},
+            expires_at=datetime.now(UTC) + expires_in,
+        )
+
+        db.add(inquiry)
+        db.flush()
+
+        return inquiry
+
+    return make
