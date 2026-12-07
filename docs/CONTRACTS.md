@@ -32,7 +32,7 @@ owner's yes before code depends on them.
 `FeeQuote` should carry: `service_fee`, `total`, `fee_rule_id`, `promotion_id`, `snapshot` (everything
 the payment row needs, so fees can change without breaking old payments).
 
-FR-8 must store that `fee_rule_id` on the inquiry row (migration 0003 added the column); the payment
+FR-8 must store that `fee_rule_id` on the inquiry row (migration 0004 added the column); the payment
 copies it, so the rule that quoted the bill is the rule the payment records.
 
 `Commission` should carry: `rate`, `amount`.
