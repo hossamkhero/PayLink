@@ -21,6 +21,7 @@ PayLink/
 │   ├── reconciliation/         # Reconciliation
 │   └── integrations/           # Biller Integration    (same 4 files, plus:)
 │       ├── base.py             #   BillerAdapter interface + BillerResult
+│       ├── registry.py         #   adapter_key -> adapter (each biller folder registers its own)
 │       ├── electroco/          #   REST/JSON
 │       ├── aquaco/             #   SOAP/XML
 │       └── topupnet/           #   REST, async callback
