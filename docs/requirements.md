@@ -339,6 +339,7 @@ The new backend must therefore be correct with money. Every movement is a record
 | A-5 | Velocity rule ("5 payments in 60 s → block 10 min") — do **rejected** payments count | **Yes** | Otherwise an attacker could probe with 1000 rejected attempts |
 | A-6 | ElectroCo v2 moves amounts from pounds to piasters. Do we store both v1 and v2 | Store canonical amount as `DECIMAL(12,2)` EGP; the adapter converts to/from piasters at the boundary | Keeps the domain in one unit; v2 change touches only the adapter (§2.4 grading criterion) |
 | A-7 | When a payment is in `Unknown` after all retries exhaust, what does the customer see, and is it ever auto-refunded | Shown as *"Processing — awaiting biller confirmation"*. Money stays in `held`, **never** auto-refunded | §2.5 is explicit: `Unknown` is resolved only by reconciliation, not by auto-refund |
+| A-8 | The brief says only "the system identifies Sara" (§2.2 step 1); no FR covers login | One `POST /auth/login` for everyone: customers and agents by phone, staff by email, plus a password. It sets an `httponly` session cookie backed by a `session` row | Every endpoint needs the caller and their role, and every audit row needs the "who" |
 
 ---
 
