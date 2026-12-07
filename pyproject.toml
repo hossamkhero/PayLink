@@ -37,4 +37,7 @@ select = ["B", "E", "F", "I", "SIM", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+# Hard-case files are named hcN_*.py (requirements.md §6), not test_*.py.
+python_files = ["test_*.py", "hc*_*.py"]
+# Test files in different folders may share a name.
+addopts = "-ra --strict-markers --import-mode=importlib"
