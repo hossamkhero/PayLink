@@ -125,9 +125,7 @@ def test_the_key_is_scoped_to_the_account_holder(
     db: Session, sara: AccountHolder, make_customer
 ) -> None:
     other = make_customer("01000000002", name="Omar")
-    first = payments.submit_payment(
-        db, sara.id, KEY, lambda: new_payment(make_context(db, sara))
-    )
+    first = payments.submit_payment(db, sara.id, KEY, lambda: new_payment(make_context(db, sara)))
     second = payments.submit_payment(
         db, other.id, KEY, lambda: new_payment(make_context(db, other))
     )
@@ -186,9 +184,7 @@ def test_two_concurrent_duplicates_create_one_payment(engine: Engine) -> None:
     def submit() -> None:
         with Session(engine) as session, session.begin():
             start.wait()
-            payment = payments.submit_payment(
-                session, holder_id, KEY, lambda: new_payment(context)
-            )
+            payment = payments.submit_payment(session, holder_id, KEY, lambda: new_payment(context))
             ids.append(payment.id)
 
     threads = [threading.Thread(target=submit) for _ in range(2)]
