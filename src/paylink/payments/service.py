@@ -1,15 +1,18 @@
 """Use cases. This is the module's public interface: other modules call only this file."""
 
 from collections.abc import Callable, Sequence
-from uuid import UUID
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from paylink.accounts import service as accounts
 from paylink.payments import states
-from paylink.payments.models import IdempotencyRecord, Payment, PaymentStateHistory
-from paylink.shared.errors import NotFound
+from paylink.payments.models import IdempotencyRecord, Inquiry, Payment, PaymentStateHistory
+from paylink.shared.audit import Actor
+from paylink.shared.errors import NotFound, Unprocessable
 
 
 def submit_payment(
@@ -130,3 +133,63 @@ def history(db: Session, payment_id: UUID) -> Sequence[PaymentStateHistory]:
         .where(PaymentStateHistory.payment_id == payment_id)
         .order_by(PaymentStateHistory.sequence)
     ).all()
+
+
+def inquiry_for(db: Session, inquiry_id: UUID, account_holder_id: UUID) -> Inquiry:
+    """The caller's inquiry. Another customer's inquiry is reported as not found."""
+    inquiry = db.scalar(
+        select(Inquiry).where(
+            Inquiry.id == inquiry_id,
+            Inquiry.account_holder_id == account_holder_id,
+        )
+    )
+
+    if inquiry is None:
+        raise NotFound("No inquiry has that id.", code="INQUIRY_NOT_FOUND")
+
+    return inquiry
+
+
+def pay(db: Session, inquiry: Inquiry, idempotency_key: str, actor: Actor) -> Payment:
+    """Confirm an inquiry: one payment and one hold, from FUNDS_HELD (US-10, US-11).
+
+    Everything the payment needs is already on the inquiry, so no amount comes from the client.
+    The hold and the first transition run inside the idempotency savepoint: if the hold is refused,
+    the key is not claimed and a retry starts clean.
+    """
+
+    def create() -> Payment:
+        if inquiry.expires_at <= datetime.now(UTC):
+            raise Unprocessable("This inquiry has expired. Run it again.", code="INQUIRY_EXPIRED")
+
+        wallet = accounts.wallet_of(db, inquiry.account_holder_id)
+        payment = Payment(
+            reference=f"PL-{uuid4().hex[:10].upper()}",
+            account_holder_id=inquiry.account_holder_id,
+            wallet_id=wallet.id,
+            biller_service_id=inquiry.biller_service_id,
+            inquiry_id=inquiry.id,
+            input_fields=inquiry.input_fields,
+            amount=inquiry.amount_due,
+            service_fee=inquiry.service_fee,
+            total=inquiry.total,
+            fee_rule_id=inquiry.fee_rule_id,
+            fee_snapshot=inquiry.fee_snapshot,
+        )
+
+        db.add(payment)
+        db.flush()
+
+        accounts.hold(
+            db,
+            wallet.id,
+            payment.total,
+            actor=actor,
+            payment_id=payment.id,
+            correlation_id=payment.correlation_id,
+        )
+        transition(db, payment, states.PaymentEvent.FUNDS_HELD)
+
+        return payment
+
+    return submit_payment(db, inquiry.account_holder_id, idempotency_key, create)

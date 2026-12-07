@@ -35,6 +35,13 @@ def entries_for(db: Session, payment_id: UUID) -> list[LedgerEntry]:
     return list(db.scalars(select(LedgerEntry).where(LedgerEntry.payment_id == payment_id)))
 
 
+def payments_of(db: Session, holder: AccountHolder) -> int:
+    """Payments this holder made. Other tests commit their own payments, so never count all rows."""
+    return db.scalar(
+        select(func.count()).select_from(Payment).where(Payment.account_holder_id == holder.id)
+    )
+
+
 def test_confirming_an_inquiry_holds_the_total(
     sara_client: TestClient,
     sara: AccountHolder,
@@ -81,7 +88,7 @@ def test_the_same_key_charges_once(
 
     payment_id = UUID(first.json()["id"])
 
-    assert db.scalar(select(func.count()).select_from(Payment)) == 1
+    assert payments_of(db, sara) == 1
     assert len(entries_for(db, payment_id)) == 1
 
     wallet = accounts.wallet_of(db, sara.id).id
@@ -98,10 +105,12 @@ def test_a_different_key_creates_a_second_payment(
     second = submit(sara_client, inquiry, key="second")
 
     assert first.json()["id"] != second.json()["id"]
-    assert db.scalar(select(func.count()).select_from(Payment)) == 2
+    assert payments_of(db, sara) == 2
 
 
-def test_a_submission_without_a_key_is_rejected(sara_client: TestClient, make_inquiry, sara) -> None:
+def test_a_submission_without_a_key_is_rejected(
+    sara_client: TestClient, make_inquiry, sara
+) -> None:
     inquiry = make_inquiry(sara)
 
     response = sara_client.post("/payments", json={"inquiry_id": str(inquiry.id)})
@@ -144,7 +153,7 @@ def test_an_expired_inquiry_is_rejected(
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "INQUIRY_EXPIRED"
-    assert db.scalar(select(func.count()).select_from(Payment)) == 0
+    assert payments_of(db, sara) == 0
 
 
 def test_insufficient_funds_leaves_the_key_usable(
@@ -156,13 +165,13 @@ def test_insufficient_funds_leaves_the_key_usable(
 
     assert refused.status_code == 422
     assert refused.json()["error"]["code"] == "INSUFFICIENT_FUNDS"
-    assert db.scalar(select(func.count()).select_from(Payment)) == 0
+    assert payments_of(db, sara) == 0
 
     fund(sara, "500.00")
     accepted = submit(sara_client, inquiry)
 
     assert accepted.status_code == 201
-    assert db.scalar(select(func.count()).select_from(Payment)) == 1
+    assert payments_of(db, sara) == 1
 
 
 def test_a_replay_returns_the_current_status(
