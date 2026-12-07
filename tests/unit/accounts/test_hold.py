@@ -106,13 +106,14 @@ def test_concurrent_holds_never_overdraw(engine: Engine) -> None:
         setup.flush()
 
         wallet = service.open_wallet(setup, "CUSTOMER", holder=customer)
+        wallet_id = wallet.id
         clearing = service.system_wallet(setup, "TOPUP_CLEARING")
 
         service.post(
             setup,
             [
                 Movement(clearing.id, "TOPUP", available_delta=Decimal("-100.00")),
-                Movement(wallet.id, "TOPUP", available_delta=Decimal("100.00")),
+                Movement(wallet_id, "TOPUP", available_delta=Decimal("100.00")),
             ],
             reason_code="TOPUP_CARD",
             actor=SYSTEM,
@@ -127,7 +128,7 @@ def test_concurrent_holds_never_overdraw(engine: Engine) -> None:
 
             try:
                 with session.begin():
-                    service.hold(session, wallet.id, Decimal("80.00"), actor=SYSTEM)
+                    service.hold(session, wallet_id, Decimal("80.00"), actor=SYSTEM)
 
                 outcomes.append("held")
             except service.InsufficientFunds:
@@ -142,7 +143,7 @@ def test_concurrent_holds_never_overdraw(engine: Engine) -> None:
         thread.join()
 
     with Session(engine) as check:
-        final = service.balance(check, wallet.id)
+        final = service.balance(check, wallet_id)
 
     assert sorted(outcomes) == ["held", "refused"]
     assert final == Balance(Decimal("20.00"), Decimal("80.00"))

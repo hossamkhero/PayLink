@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from paylink.accounts.models import AccountHolder, LedgerEntry, StaffUser, Wallet
 from paylink.shared.audit import SYSTEM, Actor, record_money
 from paylink.shared.auth import CurrentUser, as_current_user, verify_password
-from paylink.shared.errors import NotFound, Unauthenticated
+from paylink.shared.errors import NotFound, Unauthenticated, Unprocessable
 from paylink.shared.money import ZERO, Money, money
 
 # Login
@@ -52,6 +52,15 @@ class Movement:
 
 class UnbalancedPosting(ValueError):
     """A posting's deltas don't sum to zero: it would create or destroy money."""
+
+
+class InsufficientFunds(Unprocessable):
+    code = "INSUFFICIENT_FUNDS"
+
+
+# Wallets that belong to people. Their balances never go below zero (BR-15); PayLink's own system
+# wallets (TOPUP_CLEARING) may.
+PEOPLE_WALLETS = ("CUSTOMER", "AGENT")
 
 
 def open_wallet(
@@ -127,6 +136,8 @@ def post(
     if total != ZERO:
         raise UnbalancedPosting(f"posting is off by {total}")
 
+    check_people_wallets(db, movements)
+
     posting_id = uuid4()
     correlation_id = correlation_id or uuid4()
     entries = [
@@ -155,3 +166,108 @@ def post(
     db.flush()
 
     return entries
+
+
+def check_people_wallets(db: Session, movements: Sequence[Movement]) -> None:
+    """Locks the people wallets a posting touches, then refuses it if any would go negative.
+
+    The lock (SELECT ... FOR UPDATE, in id order so two postings can't deadlock) makes a second
+    posting on the same wallet wait until the first commits, then read the balance it left.
+    """
+    wallet_ids = sorted({m.wallet_id for m in movements})
+    locked = db.scalars(
+        select(Wallet.id)
+        .where(Wallet.id.in_(wallet_ids), Wallet.wallet_type.in_(PEOPLE_WALLETS))
+        .order_by(Wallet.id)
+        .with_for_update()
+    ).all()
+
+    for wallet_id in locked:
+        current = balance(db, wallet_id)
+        available = current.available + sum(
+            (m.available_delta for m in movements if m.wallet_id == wallet_id), ZERO
+        )
+        held = current.held + sum(
+            (m.held_delta for m in movements if m.wallet_id == wallet_id), ZERO
+        )
+
+        if available < ZERO:
+            short = {"short": str(-available)}
+
+            raise InsufficientFunds("Not enough available balance.", details=short)
+
+        if held < ZERO:
+            short = {"short": str(-held)}
+
+            raise InsufficientFunds("Not that much is held.", details=short)
+
+
+# Holds (FR-12, US-13)
+
+
+def hold(
+    db: Session,
+    wallet_id: UUID,
+    amount: Money,
+    *,
+    actor: Actor,
+    payment_id: UUID | None = None,
+    correlation_id: UUID | None = None,
+) -> LedgerEntry:
+    """Moves amount from available to held. Raises InsufficientFunds if available is short."""
+    [entry] = post(
+        db,
+        [Movement(wallet_id, "HOLD", available_delta=-amount, held_delta=amount)],
+        reason_code="PAYMENT_HOLD",
+        actor=actor,
+        correlation_id=correlation_id,
+        payment_id=payment_id,
+    )
+
+    return entry
+
+
+def release(
+    db: Session,
+    wallet_id: UUID,
+    amount: Money,
+    *,
+    actor: Actor,
+    payment_id: UUID | None = None,
+    correlation_id: UUID | None = None,
+) -> LedgerEntry:
+    """Moves a held amount back to available, for a payment that failed."""
+    [entry] = post(
+        db,
+        [Movement(wallet_id, "HOLD_RELEASE", available_delta=amount, held_delta=-amount)],
+        reason_code="PAYMENT_HOLD_RELEASED",
+        actor=actor,
+        correlation_id=correlation_id,
+        payment_id=payment_id,
+    )
+
+    return entry
+
+
+def capture(
+    db: Session,
+    wallet_id: UUID,
+    amount: Money,
+    credits: Sequence[Movement],
+    *,
+    actor: Actor,
+    payment_id: UUID | None = None,
+    correlation_id: UUID | None = None,
+) -> list[LedgerEntry]:
+    """Turns a hold into a final charge and pays it out to credits (biller, fee income).
+
+    The credits must add up to amount, or the posting raises UnbalancedPosting.
+    """
+    return post(
+        db,
+        [Movement(wallet_id, "CHARGE", held_delta=-amount), *credits],
+        reason_code="PAYMENT_CAPTURED",
+        actor=actor,
+        correlation_id=correlation_id,
+        payment_id=payment_id,
+    )
