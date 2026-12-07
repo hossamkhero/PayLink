@@ -183,23 +183,24 @@ def check_people_wallets(db: Session, movements: Sequence[Movement]) -> None:
     ).all()
 
     for wallet_id in locked:
-        current = balance(db, wallet_id)
-        available = current.available + sum(
-            (m.available_delta for m in movements if m.wallet_id == wallet_id), ZERO
-        )
-        held = current.held + sum(
-            (m.held_delta for m in movements if m.wallet_id == wallet_id), ZERO
-        )
+        after = balance_after(balance(db, wallet_id), wallet_id, movements)
 
-        if available < ZERO:
-            short = {"short": str(-available)}
+        if after.available < ZERO:
+            raise InsufficientFunds(
+                "Not enough available balance.", details={"short": str(-after.available)}
+            )
 
-            raise InsufficientFunds("Not enough available balance.", details=short)
+        if after.held < ZERO:
+            raise InsufficientFunds("Not that much is held.", details={"short": str(-after.held)})
 
-        if held < ZERO:
-            short = {"short": str(-held)}
 
-            raise InsufficientFunds("Not that much is held.", details=short)
+def balance_after(current: Balance, wallet_id: UUID, movements: Sequence[Movement]) -> Balance:
+    mine = [m for m in movements if m.wallet_id == wallet_id]
+
+    return Balance(
+        current.available + sum((m.available_delta for m in mine), ZERO),
+        current.held + sum((m.held_delta for m in mine), ZERO),
+    )
 
 
 # Holds (FR-12, US-13)
