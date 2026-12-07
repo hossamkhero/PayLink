@@ -60,6 +60,10 @@ def database_url() -> str:
 
 @lru_cache
 def get_engine() -> Engine:
+    # Models only reference other modules' tables by name, so every module's models must be
+    # imported before the first flush, or a foreign key can't find its table.
+    import paylink.models  # noqa: F401
+
     return create_engine(database_url(), pool_pre_ping=True)
 
 
