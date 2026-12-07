@@ -5,6 +5,7 @@ erDiagram
         varchar name
         varchar phone UK
         varchar email
+        varchar password_hash
         varchar verification_level FK
         varchar status
         varchar shop_name
@@ -15,7 +16,15 @@ erDiagram
         uuid id PK
         varchar name
         varchar email UK
+        varchar password_hash
         varchar role
+    }
+    session {
+        varchar id PK "random token, the cookie value"
+        uuid user_id
+        varchar user_kind "HOLDER or STAFF"
+        timestamptz expires_at
+        timestamptz created_at
     }
     verification_request {
         uuid id PK
@@ -280,6 +289,8 @@ erDiagram
     account_holder ||--o{ verification_request : submits
     staff_user ||--o{ verification_request : reviews
     account_holder ||--o{ account_block : "blocked by"
+    account_holder ||--o{ session : "logs in, user_kind HOLDER"
+    staff_user ||--o{ session : "logs in, user_kind STAFF"
 
     account_holder |o--|| wallet : "owns exactly one"
     biller |o--|| wallet : "exactly one payable wallet per biller"
