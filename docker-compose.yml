@@ -23,6 +23,8 @@ services:
     build:
       context: .
     restart: unless-stopped
+    # Bring the schema up to date before serving.
+    command: sh -c "alembic upgrade head && uvicorn paylink.main:app --host 0.0.0.0 --port 8080"
     environment:
       PAYLINK_ENVIRONMENT: local
       PAYLINK_DATABASE_URL: postgresql://${POSTGRES_USER:-paylink}:${POSTGRES_PASSWORD:-paylink}@db:5432/${POSTGRES_DB:-paylink}
