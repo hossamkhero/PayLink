@@ -31,7 +31,7 @@ TOTAL = Decimal("352.50")
 
 
 def make_payment(db: Session, sara: AccountHolder, status: str = "INITIATED") -> Payment:
-    """A payment for Sara with this biller service and fee rule; status is set directly for tests."""
+    """A payment with its biller service and fee rule; status is set directly for tests."""
     suffix = uuid4().hex[:8]
     biller = Biller(
         code=f"ELECTROCO-{suffix}",
@@ -120,7 +120,9 @@ def test_unknown_never_refunds_directly_and_failed_does(db: Session, sara: Accou
     assert failed.status == PaymentStatus.REFUNDED
 
 
-def test_biller_retries_resolve_unknown_in_either_direction(db: Session, sara: AccountHolder) -> None:
+def test_biller_retries_resolve_unknown_in_either_direction(
+    db: Session, sara: AccountHolder
+) -> None:
     confirmed = make_payment(db, sara, status="UNKNOWN")
     payments.transition(db, confirmed, PaymentEvent.CONFIRMED)
 
@@ -145,11 +147,9 @@ def test_every_applied_transition_writes_history(db: Session, sara: AccountHolde
 
 
 def test_the_code_transitions_are_the_seeded_rules(db: Session) -> None:
-    seeded = set(
-        db.execute(
-            select(PaymentTransitionRule.from_state, PaymentTransitionRule.to_state)
-        ).tuples()
-    )
+    rows = db.execute(select(PaymentTransitionRule.from_state, PaymentTransitionRule.to_state))
+
+    seeded = {(row.from_state, row.to_state) for row in rows}
     in_code = {
         (source.value, target.value)
         for source, events in TRANSITIONS.items()

@@ -23,7 +23,9 @@ class PaymentStatus(StrEnum):
 
 
 # These are the end of the line: no event takes a payment out of them (docs/RULES.md).
-FINAL_STATUSES = frozenset({PaymentStatus.COMPLETED, PaymentStatus.REJECTED, PaymentStatus.REFUNDED})
+FINAL_STATUSES = frozenset(
+    {PaymentStatus.COMPLETED, PaymentStatus.REJECTED, PaymentStatus.REFUNDED}
+)
 
 
 class PaymentEvent(StrEnum):
