@@ -39,7 +39,11 @@ criterion of a story, so its test asserts the outcome the brief requires, word f
 
 ## Running
 
+Tests that use the `db` or `client` fixture need Postgres. The fixtures create the `paylink_test`
+database, rebuild its schema with the real migrations on every run, and roll back each test's work.
+
 ```bash
+docker compose up -d db             # once; or point PAYLINK_TEST_DATABASE_URL at your own Postgres
 uv run pytest                       # everything
 uv run pytest tests/unit/fees       # one module
 uv run pytest --cov=paylink         # with coverage, the way CI runs it
