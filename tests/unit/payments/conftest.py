@@ -18,7 +18,7 @@ TOTAL = Decimal("352.50")
 
 
 def build_payment(db: Session, holder: AccountHolder, status: str = "INITIATED") -> Payment:
-    """A payment with the catalog rows it needs; status is set directly, the life cycle is opt-in."""
+    """A payment with the catalog rows it needs; the status is set directly, not transitioned."""
     suffix = uuid4().hex[:8]
     biller = Biller(
         code=f"ELECTROCO-{suffix}",

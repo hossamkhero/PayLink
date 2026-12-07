@@ -18,7 +18,6 @@ from paylink.catalog.models import Biller, BillerService
 from paylink.fees.models import FeeRule
 from paylink.payments import service as payments
 from paylink.payments.models import Payment, PaymentStateHistory, PaymentTransitionRule
-from paylink.shared.auth import hash_password
 from paylink.payments.states import (
     FINAL_STATUSES,
     TRANSITIONS,
@@ -26,6 +25,7 @@ from paylink.payments.states import (
     PaymentEvent,
     PaymentStatus,
 )
+from paylink.shared.auth import hash_password
 
 AMOUNT = Decimal("350.00")
 FEE = Decimal("2.50")
@@ -203,9 +203,7 @@ def committed_payment(engine: Engine) -> UUID:
         session.add(biller_service)
         session.flush()
 
-        fee_rule = FeeRule(
-            biller_service_id=biller_service.id, fee_type="FIXED", fixed_amount=FEE
-        )
+        fee_rule = FeeRule(biller_service_id=biller_service.id, fee_type="FIXED", fixed_amount=FEE)
 
         session.add(fee_rule)
         session.flush()
