@@ -10,6 +10,7 @@ from paylink.integrations.api import router as integrations_router
 from paylink.notifications.api import router as notifications_router
 from paylink.payments.api import router as payments_router
 from paylink.reconciliation.api import router as reconciliation_router
+from paylink.shared import errors
 
 routers = [
     accounts_router,
@@ -25,6 +26,8 @@ routers = [
 
 def create_app() -> FastAPI:
     app = FastAPI(title="PayLink", version="0.1.0")
+
+    errors.install(app)
 
     @app.get("/health", tags=["ops"])
     def health() -> dict[str, str]:
