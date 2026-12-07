@@ -9,10 +9,13 @@ import paylink.models  # noqa: F401  (registers every table on Base.metadata)
 from paylink.shared.db import Base, database_url
 
 config = context.config
-config.set_main_option("sqlalchemy.url", database_url())
+
+# Tests pass their own URL; otherwise use PAYLINK_DATABASE_URL.
+if not config.get_main_option("sqlalchemy.url"):
+    config.set_main_option("sqlalchemy.url", database_url())
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

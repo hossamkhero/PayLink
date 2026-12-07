@@ -53,6 +53,23 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    # Integration and hard-case tests run against a real Postgres, migrated by the test fixtures.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: paylink
+          POSTGRES_PASSWORD: paylink
+          POSTGRES_DB: paylink_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U paylink -d paylink_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PAYLINK_TEST_DATABASE_URL: postgresql://paylink:paylink@localhost:5432/paylink_test
     steps:
       - uses: actions/checkout@v4
 
