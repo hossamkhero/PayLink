@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Callable, Iterator
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from sqlalchemy.orm import Session
 from paylink.accounts import service as accounts
 from paylink.accounts.models import AccountHolder, StaffUser
 from paylink.main import create_app
+from paylink.shared.audit import SYSTEM
 from paylink.shared.auth import hash_password
 from paylink.shared.db import get_db, sqlalchemy_url
 
@@ -149,6 +151,27 @@ def make_customer(db: Session) -> Callable[..., AccountHolder]:
         return customer
 
     return make
+
+
+@pytest.fixture
+def fund(db: Session) -> Callable[[AccountHolder, str], None]:
+    """fund(holder, "500.00"): a card top-up into the holder's wallet, through the ledger."""
+
+    def top_up(holder: AccountHolder, amount: str) -> None:
+        wallet = accounts.wallet_of(db, holder.id)
+        clearing = accounts.system_wallet(db, "TOPUP_CLEARING")
+
+        accounts.post(
+            db,
+            [
+                accounts.Movement(clearing.id, "TOPUP", available_delta=-Decimal(amount)),
+                accounts.Movement(wallet.id, "TOPUP", available_delta=Decimal(amount)),
+            ],
+            reason_code="TOPUP_CARD",
+            actor=SYSTEM,
+        )
+
+    return top_up
 
 
 @pytest.fixture
