@@ -1,14 +1,18 @@
-"""The declarative base every module's models inherit from, and the database URL."""
+"""The declarative base every module's models inherit from, and the database session."""
 
-import os
+from collections.abc import Iterator
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from functools import lru_cache
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, MetaData, Numeric, func
+from fastapi import Depends
+from sqlalchemy import DateTime, Engine, MetaData, Numeric, create_engine, func
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import DeclarativeBase, MappedColumn, mapped_column
+from sqlalchemy.orm import DeclarativeBase, MappedColumn, Session, mapped_column, sessionmaker
+
+from paylink.shared.config import get_settings
 
 # Constraint names are fixed, so migrations stay stable across machines.
 NAMING_CONVENTION = {
@@ -45,11 +49,31 @@ def set_on_insert() -> MappedColumn[datetime]:
     return mapped_column(server_default=func.now())
 
 
-LOCAL_DATABASE_URL = "postgresql://paylink:paylink@localhost:5432/paylink"
+def sqlalchemy_url(url: str) -> str:
+    # docker-compose gives a plain postgresql:// URL; SQLAlchemy needs the psycopg 3 driver named.
+    return url.replace("postgresql://", "postgresql+psycopg://", 1)
 
 
 def database_url() -> str:
-    url = os.environ.get("PAYLINK_DATABASE_URL", LOCAL_DATABASE_URL)
+    return sqlalchemy_url(get_settings().database_url)
 
-    # docker-compose gives a plain postgresql:// URL; SQLAlchemy needs the psycopg 3 driver named.
-    return url.replace("postgresql://", "postgresql+psycopg://", 1)
+
+@lru_cache
+def get_engine() -> Engine:
+    return create_engine(database_url(), pool_pre_ping=True)
+
+
+@lru_cache
+def get_sessionmaker() -> sessionmaker[Session]:
+    return sessionmaker(get_engine(), expire_on_commit=False)
+
+
+def get_db() -> Iterator[Session]:
+    """FastAPI dependency: one session per request, committed if the request succeeds."""
+    with get_sessionmaker().begin() as session:
+        yield session
+
+
+# Use as `db: DB` in an endpoint. scope="function" commits before the response is sent, so a
+# failed commit is an error response, never a success the database didn't keep.
+DB = Annotated[Session, Depends(get_db, scope="function")]
