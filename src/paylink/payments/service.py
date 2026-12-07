@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from paylink.payments import states
@@ -25,11 +25,22 @@ def transition(db: Session, payment: Payment, event: states.PaymentEvent) -> Pay
 
     payment.status = target.value
 
+    # The payment row is locked above, so no other event can read the same maximum.
+    sequence = (
+        db.scalar(
+            select(func.coalesce(func.max(PaymentStateHistory.sequence), 0)).where(
+                PaymentStateHistory.payment_id == payment.id
+            )
+        )
+        + 1
+    )
+
     history = PaymentStateHistory(
         payment_id=payment.id,
         from_state=current.value,
         to_state=target.value,
         event=event.value,
+        sequence=sequence,
     )
 
     db.add(history)
@@ -49,9 +60,9 @@ def by_reference(db: Session, reference: str) -> Payment:
 
 
 def history(db: Session, payment_id: UUID) -> Sequence[PaymentStateHistory]:
-    """Every applied transition, oldest first."""
+    """Every applied transition, in the order it was applied."""
     return db.scalars(
         select(PaymentStateHistory)
         .where(PaymentStateHistory.payment_id == payment_id)
-        .order_by(PaymentStateHistory.created_at)
+        .order_by(PaymentStateHistory.sequence)
     ).all()

@@ -47,6 +47,7 @@ class TransitionView(BaseModel):
     from_state: str | None
     to_state: str
     event: str
+    sequence: int
     created_at: datetime
 
 
