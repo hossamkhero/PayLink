@@ -32,6 +32,9 @@ owner's yes before code depends on them.
 `FeeQuote` should carry: `service_fee`, `total`, `fee_rule_id`, `promotion_id`, `snapshot` (everything
 the payment row needs, so fees can change without breaking old payments).
 
+FR-8 must store that `fee_rule_id` on the inquiry row (migration 0003 added the column); the payment
+copies it, so the rule that quoted the bill is the rule the payment records.
+
 `Commission` should carry: `rate`, `amount`.
 
 ## What payments exposes
@@ -39,49 +42,66 @@ the payment row needs, so fees can change without breaking old payments).
 | Function | Status | Notes |
 |---|---|---|
 | `submit_payment(db, holder_id, key, create_payment)` | FR-10, ready | The caller builds the payment; this claims the key |
-| `transition(db, payment, event)` | FR-11, ready | Writes `payment_state_history` |
+| `pay(db, inquiry, key, actor)` | FR-10, ready | Builds from the inquiry, holds the total, `FUNDS_HELD`. The adapter call is FR-9, still missing |
+| `transition(db, payment, event)` | FR-11, ready | Locks the payment row, writes `payment_state_history` |
+| `by_reference(db, reference)` | ready | US-21, raises `PAYMENT_NOT_FOUND` |
+| `history(db, payment_id)` | ready | Transitions, oldest first |
+| `inquiry_for(db, inquiry_id, holder_id)` | ready | Another customer's inquiry is `INQUIRY_NOT_FOUND` |
 | `inquire(...)` | proposed | Resolves catalog + fees + adapter inquiry |
-| `pay(...)` | proposed | fraud, hold, adapter, transition, capture/release |
-| `search(db, reference)` | proposed | US-21 support view |
 
-Proposed HTTP shapes (the frontend, the Hurl file and the API tests code against these):
+HTTP shapes. The first two are implemented; the inquiry is what FR-8 adds, and the JSON is snake_case
+like the rest of the API:
 
 ```json
 POST /inquiries
-{ "billerServiceId": "uuid", "inputFields": { "meterNumber": "123" } }
+{ "biller_service_id": "uuid", "input_fields": { "meterNumber": "123" } }
 
 201 {
-  "inquiryId": "uuid",
-  "amountDue": "350.00",
-  "serviceFee": "2.50",
+  "id": "uuid",
+  "amount_due": "350.00",
+  "service_fee": "2.50",
   "total": "352.50",
-  "expiresAt": "2026-12-07T12:05:00Z"
+  "expires_at": "2026-12-07T12:05:00Z"
 }
 ```
 
 ```json
 POST /payments
 Idempotency-Key: one-tap-123
-{ "inquiryId": "uuid" }
+{ "inquiry_id": "uuid" }
 
-201 { "paymentId": "uuid", "reference": "PL-...", "status": "INITIATED" }
-```
-
-A duplicate with the same key returns the same `paymentId` and the current `status`, not a new
-payment (US-11).
-
-```json
-GET /support/payments/{reference}
-
-200 {
-  "payment": { "...": "..." },
-  "stateHistory": [ { "from": "INITIATED", "to": "FUNDS_HELD", "event": "FUNDS_HELD", "at": "..." } ],
-  "billerCalls": [ { "operation": "PAY", "outcome": "ACCEPTED", "at": "..." } ],
-  "notifications": [ { "channel": "SMS", "status": "SENT" } ]
+201 {
+  "id": "uuid",
+  "reference": "PL-1A2B3C4D5E",
+  "status": "FUNDS_HELD",
+  "amount": "350.00",
+  "service_fee": "2.50",
+  "total": "352.50"
 }
 ```
 
-Missing reference returns `404` with `{"error": {"code": "PAYMENT_NOT_FOUND", ...}}` (US-21).
+A duplicate with the same key returns the same `id` and the payment's current `status`, not a new
+payment and not a second hold (US-11). No amount ever comes from the client: the inquiry already
+froze it.
+
+```json
+GET /payments/{reference}
+
+200 {
+  "id": "uuid", "reference": "PL-...", "status": "COMPLETED",
+  "amount": "350.00", "service_fee": "2.50", "total": "352.50",
+  "biller_reference": "...", "created_at": "...", "updated_at": "..."
+}
+
+GET /payments/{reference}/history
+
+200 [
+  { "from_state": "INITIATED", "to_state": "FUNDS_HELD", "event": "FUNDS_HELD", "created_at": "..." }
+]
+```
+
+The owner reads their own payment; `SUPPORT`, `ADMIN` and `FINANCE` read anyone's. Another customer's
+reference returns `404 PAYMENT_NOT_FOUND`, so a reference does not reveal that a payment exists (US-21).
 
 ## Ids, keys and callbacks
 
