@@ -7,6 +7,7 @@ classDiagram
         +String name
         +String phone
         +String email
+        +String passwordHash
         +AccountStatus status
         +DateTime createdAt
     }
@@ -31,7 +32,21 @@ classDiagram
         +UUID id
         +String name
         +String email
+        +String passwordHash
         +StaffRole role
+    }
+    class Session {
+        +String id
+        +UUID userId
+        +UserKind userKind
+        +DateTime expiresAt
+        +DateTime createdAt
+        +isExpired(now) boolean
+    }
+    class UserKind {
+        <<enumeration>>
+        HOLDER
+        STAFF
     }
     class VerificationRequest {
         +UUID id
@@ -569,6 +584,9 @@ classDiagram
     StaffUser "1" --> "0..*" VerificationRequest : reviews
     Customer "*" --> "1" LimitPolicy : governed by level
     AccountHolder "1" --> "0..*" AccountBlock : may be blocked
+    AccountHolder "1" --> "0..*" Session : logs in
+    StaffUser "1" --> "0..*" Session : logs in
+    Session --> UserKind
 
     AccountHolder "0..1" --> "1" Wallet : owns exactly one, system wallets have no holder
     Wallet "1" --> "0..*" LedgerEntry : append only history
