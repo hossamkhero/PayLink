@@ -32,63 +32,8 @@ FEE = Decimal("2.50")
 TOTAL = Decimal("352.50")
 
 
-def make_payment(db: Session, sara: AccountHolder, status: str = "INITIATED") -> Payment:
-    """A payment with its biller service and fee rule; status is set directly for tests."""
-    suffix = uuid4().hex[:8]
-    biller = Biller(
-        code=f"ELECTROCO-{suffix}",
-        name="ElectroCo",
-        protocol="REST",
-        adapter_key="electroco",
-        config={},
-    )
-
-    db.add(biller)
-    db.flush()
-
-    biller_service = BillerService(
-        biller_id=biller.id,
-        code="ELECTRICITY",
-        name="Electricity",
-        category="ELECTRICITY",
-        required_fields=["meterNumber"],
-    )
-
-    db.add(biller_service)
-    db.flush()
-
-    fee_rule = FeeRule(
-        biller_service_id=biller_service.id,
-        fee_type="FIXED",
-        fixed_amount=FEE,
-    )
-
-    db.add(fee_rule)
-    db.flush()
-
-    wallet = accounts.wallet_of(db, sara.id)
-    payment = Payment(
-        reference=uuid4().hex,
-        account_holder_id=sara.id,
-        wallet_id=wallet.id,
-        biller_service_id=biller_service.id,
-        input_fields={"meterNumber": "123"},
-        amount=AMOUNT,
-        service_fee=FEE,
-        total=TOTAL,
-        fee_rule_id=fee_rule.id,
-        fee_snapshot={"fee_type": "FIXED", "fixed_amount": str(FEE)},
-        status=status,
-    )
-
-    db.add(payment)
-    db.flush()
-
-    return payment
-
-
-def test_the_happy_path_reaches_completed(db: Session, sara: AccountHolder) -> None:
-    payment = make_payment(db, sara)
+def test_the_happy_path_reaches_completed(db: Session, sara: AccountHolder, make_payment) -> None:
+    payment = make_payment(sara)
 
     for event in [PaymentEvent.FUNDS_HELD, PaymentEvent.SENT_TO_BILLER, PaymentEvent.CONFIRMED]:
         payments.transition(db, payment, event)
@@ -97,8 +42,8 @@ def test_the_happy_path_reaches_completed(db: Session, sara: AccountHolder) -> N
     assert db.scalar(select(func.count()).select_from(PaymentStateHistory)) == 3
 
 
-def test_a_completed_payment_is_final(db: Session, sara: AccountHolder) -> None:
-    payment = make_payment(db, sara, status="COMPLETED")
+def test_a_completed_payment_is_final(db: Session, sara: AccountHolder, make_payment) -> None:
+    payment = make_payment(sara, status="COMPLETED")
 
     for event in PaymentEvent:
         with pytest.raises(IllegalTransition):
@@ -108,35 +53,39 @@ def test_a_completed_payment_is_final(db: Session, sara: AccountHolder) -> None:
     assert db.scalar(select(func.count()).select_from(PaymentStateHistory)) == 0
 
 
-def test_unknown_never_refunds_directly_and_failed_does(db: Session, sara: AccountHolder) -> None:
-    unknown = make_payment(db, sara, status="UNKNOWN")
+def test_unknown_never_refunds_directly_and_failed_does(
+    db: Session, sara: AccountHolder, make_payment
+) -> None:
+    unknown = make_payment(sara, status="UNKNOWN")
 
     with pytest.raises(IllegalTransition):
         payments.transition(db, unknown, PaymentEvent.HOLD_RELEASED)
 
     assert unknown.status == PaymentStatus.UNKNOWN
 
-    failed = make_payment(db, sara, status="FAILED")
+    failed = make_payment(sara, status="FAILED")
     payments.transition(db, failed, PaymentEvent.HOLD_RELEASED)
 
     assert failed.status == PaymentStatus.REFUNDED
 
 
 def test_biller_retries_resolve_unknown_in_either_direction(
-    db: Session, sara: AccountHolder
+    db: Session, sara: AccountHolder, make_payment
 ) -> None:
-    confirmed = make_payment(db, sara, status="UNKNOWN")
+    confirmed = make_payment(sara, status="UNKNOWN")
     payments.transition(db, confirmed, PaymentEvent.CONFIRMED)
 
-    refused = make_payment(db, sara, status="UNKNOWN")
+    refused = make_payment(sara, status="UNKNOWN")
     payments.transition(db, refused, PaymentEvent.REFUSED)
 
     assert confirmed.status == PaymentStatus.COMPLETED
     assert refused.status == PaymentStatus.FAILED
 
 
-def test_every_applied_transition_writes_history(db: Session, sara: AccountHolder) -> None:
-    payment = make_payment(db, sara)
+def test_every_applied_transition_writes_history(
+    db: Session, sara: AccountHolder, make_payment
+) -> None:
+    payment = make_payment(sara)
     payments.transition(db, payment, PaymentEvent.FUNDS_HELD)
 
     history = db.scalars(select(PaymentStateHistory)).one()
