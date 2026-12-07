@@ -48,3 +48,6 @@ uv run pytest                       # everything
 uv run pytest tests/unit/fees       # one module
 uv run pytest --cov=paylink         # with coverage, the way CI runs it
 ```
+
+To try the running app by hand (Swagger or Hurl, with demo users), see
+[manual/README.md](../manual/README.md).
