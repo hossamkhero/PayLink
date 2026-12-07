@@ -95,6 +95,7 @@ def test_history_follows_the_life_cycle_in_order(
     rows = sara_client.get(f"/payments/{payment.reference}/history").json()
 
     assert [row["to_state"] for row in rows] == ["FUNDS_HELD", "SENT_TO_BILLER", "COMPLETED"]
+    assert [row["sequence"] for row in rows] == [1, 2, 3]
 
 
 def test_history_of_a_stranger_is_not_found(

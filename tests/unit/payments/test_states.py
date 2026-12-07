@@ -148,6 +148,20 @@ def test_every_applied_transition_writes_history(db: Session, sara: AccountHolde
     assert history.created_at is not None
 
 
+def test_the_history_has_its_own_order(db: Session, sara: AccountHolder, make_payment) -> None:
+    payment = make_payment(sara)
+
+    for event in [PaymentEvent.FUNDS_HELD, PaymentEvent.SENT_TO_BILLER, PaymentEvent.CONFIRMED]:
+        payments.transition(db, payment, event)
+
+    rows = payments.history(db, payment.id)
+
+    # now() is the transaction clock, so every row written here shares a timestamp: the order has
+    # to come from the sequence, not from created_at.
+    assert len({row.created_at for row in rows}) == 1
+    assert [row.sequence for row in rows] == [1, 2, 3]
+
+
 def test_the_code_transitions_are_the_seeded_rules(db: Session) -> None:
     rows = db.execute(select(PaymentTransitionRule.from_state, PaymentTransitionRule.to_state))
 
