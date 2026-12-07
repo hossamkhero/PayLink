@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, Index, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from paylink.shared.db import RATE, Base, set_on_insert, uuid_pk
@@ -105,6 +105,13 @@ class Wallet(Base):
         ),
         # A wallet belongs to a holder, to a biller, or to neither (system wallets), never both.
         CheckConstraint("account_holder_id IS NULL OR biller_id IS NULL", name="one_owner"),
+        # One system wallet per type: a single FEE_INCOME and a single TOPUP_CLEARING.
+        Index(
+            "uq_wallet_system_type",
+            "wallet_type",
+            unique=True,
+            postgresql_where="account_holder_id IS NULL AND biller_id IS NULL",
+        ),
     )
 
     id: Mapped[UUID] = uuid_pk()

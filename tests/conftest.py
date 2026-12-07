@@ -13,7 +13,8 @@ from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from paylink.accounts.models import AccountHolder, StaffUser, Wallet
+from paylink.accounts import service as accounts
+from paylink.accounts.models import AccountHolder, StaffUser
 from paylink.main import create_app
 from paylink.shared.auth import hash_password
 from paylink.shared.db import get_db, sqlalchemy_url
@@ -130,7 +131,7 @@ PASSWORD_HASH = hash_password(PASSWORD)  # hashed once: scrypt is slow on purpos
 
 @pytest.fixture
 def make_customer(db: Session) -> Callable[..., AccountHolder]:
-    """make_customer(phone=..., level="BASIC"): a customer with an empty wallet."""
+    """make_customer(phone=..., level="BASIC"): a customer with an empty, opened wallet."""
 
     def make(phone: str, name: str = "Customer", level: str = "BASIC") -> AccountHolder:
         customer = AccountHolder(
@@ -143,12 +144,7 @@ def make_customer(db: Session) -> Callable[..., AccountHolder]:
 
         db.add(customer)
         db.flush()
-        wallet = Wallet(
-            account_holder_id=customer.id, holder_type="CUSTOMER", wallet_type="CUSTOMER"
-        )
-
-        db.add(wallet)
-        db.flush()
+        accounts.open_wallet(db, "CUSTOMER", holder=customer)
 
         return customer
 

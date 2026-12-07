@@ -4,17 +4,14 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from paylink.accounts.models import LedgerEntry, Wallet
+from paylink.accounts.models import LedgerEntry
+from paylink.accounts.service import system_wallet
 from paylink.shared.audit import SYSTEM, Actor, record_admin, record_money
 from paylink.shared.models import AuditLog
 
 
 def test_record_money_links_the_audit_row_to_its_entry(db: Session) -> None:
-    wallet = Wallet(id=uuid4(), wallet_type="FEE_INCOME")
-
-    db.add(wallet)
-    db.flush()
-
+    wallet = system_wallet(db, "FEE_INCOME")
     entry = LedgerEntry(
         id=uuid4(),
         wallet_id=wallet.id,
