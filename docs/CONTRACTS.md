@@ -42,7 +42,7 @@ copies it, so the rule that quoted the bill is the rule the payment records.
 | Function | Status | Notes |
 |---|---|---|
 | `submit_payment(db, holder_id, key, create_payment)` | FR-10, ready | The caller builds the payment; this claims the key |
-| `pay(db, inquiry, key, actor)` | FR-10, ready | Builds from the inquiry, holds the total, `FUNDS_HELD`. The adapter call is FR-9, still missing |
+| `pay(db, inquiry, key, actor)` | FR-10, ready | Builds from the inquiry, holds the total, `FUNDS_HELD`. An inquiry is paid once (`INQUIRY_ALREADY_PAID`). The adapter call is FR-9, still missing |
 | `transition(db, payment, event)` | FR-11, ready | Locks the payment row, writes `payment_state_history` |
 | `by_reference(db, reference)` | ready | US-21, raises `PAYMENT_NOT_FOUND` |
 | `history(db, payment_id)` | ready | Transitions, oldest first |
@@ -83,6 +83,10 @@ Idempotency-Key: one-tap-123
 A duplicate with the same key returns the same `id` and the payment's current `status`, not a new
 payment and not a second hold (US-11). No amount ever comes from the client: the inquiry already
 froze it.
+
+An inquiry is paid once. A new key for an inquiry that already has a payment is
+`409 INQUIRY_ALREADY_PAID` (two tabs, or a new key per tap); paying the same bill again takes a new
+inquiry. Migration 0005 makes `payment.inquiry_id` unique, so this holds under a race too.
 
 ```json
 GET /payments/{reference}
