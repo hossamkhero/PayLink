@@ -84,9 +84,9 @@ A duplicate with the same key returns the same `id` and the payment's current `s
 payment and not a second hold (US-11). No amount ever comes from the client: the inquiry already
 froze it.
 
-An inquiry is paid once. A new key for an inquiry that already has a payment is
+An inquiry is paid once. A new key for an inquiry that already has an accepted payment is
 `409 INQUIRY_ALREADY_PAID` (two tabs, or a new key per tap); paying the same bill again takes a new
-inquiry. Migration 0005 makes `payment.inquiry_id` unique, so this holds under a race too.
+inquiry (A-10). Migration 0005 makes `payment.inquiry_id` unique, so this holds under a race too.
 
 ```json
 GET /payments/{reference}
