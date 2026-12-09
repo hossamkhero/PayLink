@@ -19,6 +19,7 @@ class Inquiry(Base):
     id: Mapped[UUID] = uuid_pk()
     account_holder_id: Mapped[UUID] = mapped_column(ForeignKey("account_holder.id"))
     biller_service_id: Mapped[UUID] = mapped_column(ForeignKey("biller_service.id"))
+    fee_rule_id: Mapped[UUID] = mapped_column(ForeignKey("fee_rule.id"))
     input_fields: Mapped[dict[str, Any]]
     amount_due: Mapped[Decimal]
     service_fee: Mapped[Decimal]
@@ -53,7 +54,7 @@ class Payment(Base):
     initiated_by_agent_id: Mapped[UUID | None]
     agent_type: Mapped[str | None]
     biller_service_id: Mapped[UUID] = mapped_column(ForeignKey("biller_service.id"))
-    inquiry_id: Mapped[UUID | None] = mapped_column(ForeignKey("inquiry.id"))
+    inquiry_id: Mapped[UUID | None] = mapped_column(ForeignKey("inquiry.id"), unique=True)
     input_fields: Mapped[dict[str, Any]]
     amount: Mapped[Decimal]
     service_fee: Mapped[Decimal]

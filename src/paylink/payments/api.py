@@ -2,9 +2,10 @@
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Header
 from pydantic import BaseModel, ConfigDict
 
 from paylink.payments import service
@@ -29,6 +30,7 @@ class PaymentView(BaseModel):
     status: str
     account_holder_id: UUID
     biller_service_id: UUID
+    inquiry_id: UUID | None
     amount: Decimal
     service_fee: Decimal
     total: Decimal
@@ -51,6 +53,12 @@ class TransitionView(BaseModel):
     created_at: datetime
 
 
+class SubmitRequest(BaseModel):
+    """Confirm an inquiry. The Idempotency-Key header is what makes a retry safe."""
+
+    inquiry_id: UUID
+
+
 def visible(payment: Payment, user: CurrentUser) -> Payment:
     """The payment if this caller may read it.
 
@@ -64,6 +72,24 @@ def visible(payment: Payment, user: CurrentUser) -> Payment:
         return payment
 
     raise NotFound("No payment has that reference.", code="PAYMENT_NOT_FOUND")
+
+
+@router.post("/payments", status_code=201)
+def confirm_payment(
+    body: SubmitRequest,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1)],
+    user: CurrentUserDep,
+    db: DB,
+) -> PaymentView:
+    """Pay an inquiry from the wallet: hold the total, then answer with the payment.
+
+    A retry with the same key returns the first payment and its current status; it never holds the
+    money twice (US-10, US-11, HC1).
+    """
+    inquiry = service.inquiry_for(db, body.inquiry_id, user.id)
+    payment = service.pay(db, inquiry, idempotency_key, user.actor)
+
+    return PaymentView.model_validate(payment)
 
 
 @router.get("/payments/{reference}")

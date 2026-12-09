@@ -1,14 +1,81 @@
 """Use cases. This is the module's public interface: other modules call only this file."""
 
-from collections.abc import Sequence
-from uuid import UUID
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from paylink.accounts import service as accounts
 from paylink.payments import states
-from paylink.payments.models import Payment, PaymentStateHistory
-from paylink.shared.errors import NotFound
+from paylink.payments.models import IdempotencyRecord, Inquiry, Payment, PaymentStateHistory
+from paylink.shared.audit import Actor
+from paylink.shared.errors import Conflict, NotFound, Unprocessable
+
+
+def submit_payment(
+    db: Session,
+    account_holder_id: UUID,
+    idempotency_key: str,
+    create_payment: Callable[[], Payment],
+) -> Payment:
+    """The payment first submitted with this key, or a new one from create_payment (BR-18).
+
+    The payment and its key are written in one savepoint, so a duplicate that races the first
+    request either finds the committed key or loses the unique-key race and returns the winner's
+    payment (US-11 AC1-AC3, HC1).
+    """
+    record = record_for(db, account_holder_id, idempotency_key)
+
+    if record is not None:
+        return payment_for(db, record)
+
+    try:
+        with db.begin_nested():
+            payment = create_payment()
+
+            db.add(payment)
+            db.flush()
+            db.add(
+                IdempotencyRecord(
+                    account_holder_id=account_holder_id,
+                    idempotency_key=idempotency_key,
+                    payment_id=payment.id,
+                )
+            )
+            db.flush()
+    except IntegrityError:
+        # A concurrent request claimed the key after our first read; its payment is the answer.
+        record = record_for(db, account_holder_id, idempotency_key)
+
+        if record is None:
+            raise
+
+        return payment_for(db, record)
+
+    return payment
+
+
+def record_for(
+    db: Session, account_holder_id: UUID, idempotency_key: str
+) -> IdempotencyRecord | None:
+    return db.scalar(
+        select(IdempotencyRecord).where(
+            IdempotencyRecord.account_holder_id == account_holder_id,
+            IdempotencyRecord.idempotency_key == idempotency_key,
+        )
+    )
+
+
+def payment_for(db: Session, record: IdempotencyRecord) -> Payment:
+    payment = db.get(Payment, record.payment_id)
+
+    if payment is None:
+        raise NotFound("The payment for this idempotency key is gone.", code="PAYMENT_NOT_FOUND")
+
+    return payment
 
 
 def transition(db: Session, payment: Payment, event: states.PaymentEvent) -> PaymentStateHistory:
@@ -66,3 +133,88 @@ def history(db: Session, payment_id: UUID) -> Sequence[PaymentStateHistory]:
         .where(PaymentStateHistory.payment_id == payment_id)
         .order_by(PaymentStateHistory.sequence)
     ).all()
+
+
+def inquiry_for(db: Session, inquiry_id: UUID, account_holder_id: UUID) -> Inquiry:
+    """The caller's inquiry. Another customer's inquiry is reported as not found."""
+    inquiry = db.scalar(
+        select(Inquiry).where(
+            Inquiry.id == inquiry_id,
+            Inquiry.account_holder_id == account_holder_id,
+        )
+    )
+
+    if inquiry is None:
+        raise NotFound("No inquiry has that id.", code="INQUIRY_NOT_FOUND")
+
+    return inquiry
+
+
+def pay(db: Session, inquiry: Inquiry, idempotency_key: str, actor: Actor) -> Payment:
+    """Confirm an inquiry: one payment and one hold, from FUNDS_HELD (US-10, US-11).
+
+    Everything the payment needs is already on the inquiry, so no amount comes from the client.
+    The hold and the first transition run inside the idempotency savepoint: if the hold is refused,
+    the key is not claimed and a retry starts clean.
+
+    An inquiry is paid once. A replay with the same key still gets its payment back; a new key for
+    an inquiry that already has a payment is a second request for the same bill and is refused. The
+    unique inquiry_id settles two such requests that race past the check.
+    """
+
+    def create() -> Payment:
+        if inquiry.expires_at <= datetime.now(UTC):
+            raise Unprocessable("This inquiry has expired. Run it again.", code="INQUIRY_EXPIRED")
+
+        if paid(db, inquiry):
+            raise already_paid()
+
+        wallet = accounts.wallet_of(db, inquiry.account_holder_id)
+        payment = Payment(
+            reference=f"PL-{uuid4().hex[:10].upper()}",
+            account_holder_id=inquiry.account_holder_id,
+            wallet_id=wallet.id,
+            biller_service_id=inquiry.biller_service_id,
+            inquiry_id=inquiry.id,
+            input_fields=inquiry.input_fields,
+            amount=inquiry.amount_due,
+            service_fee=inquiry.service_fee,
+            total=inquiry.total,
+            fee_rule_id=inquiry.fee_rule_id,
+            fee_snapshot=inquiry.fee_snapshot,
+        )
+
+        db.add(payment)
+        db.flush()
+
+        accounts.hold(
+            db,
+            wallet.id,
+            payment.total,
+            actor=actor,
+            payment_id=payment.id,
+            correlation_id=payment.correlation_id,
+        )
+        transition(db, payment, states.PaymentEvent.FUNDS_HELD)
+
+        return payment
+
+    try:
+        return submit_payment(db, inquiry.account_holder_id, idempotency_key, create)
+    except IntegrityError:
+        # Another key paid this inquiry after our check; the unique inquiry_id refused this one.
+        if paid(db, inquiry):
+            raise already_paid() from None
+
+        raise
+
+
+def paid(db: Session, inquiry: Inquiry) -> bool:
+    return db.scalar(select(Payment.id).where(Payment.inquiry_id == inquiry.id)) is not None
+
+
+def already_paid() -> Conflict:
+    return Conflict(
+        "This inquiry is already paid. Run a new inquiry to pay again.",
+        code="INQUIRY_ALREADY_PAID",
+    )
