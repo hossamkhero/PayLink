@@ -31,6 +31,25 @@ never as literals in code (brief §2.6, FR-24).
 | BR-18 | Idempotency | The same idempotency key from the same account holder returns the first payment, even while it's in flight | `payments/` | FR-10, HC1 |
 | BR-19 | Audit | Every money movement and admin action writes an audit row with who, when and why | `shared/` | FR-25, NFR-5 |
 
+## Fraud checks
+
+`fraud.check()` runs before any money moves and returns the first refusal. The order is deliberate:
+account-level abuse explains the refusal before the amount does, and the wallet's hold stays the
+authority on whether the money is there.
+
+| Order | Check | Reason code |
+|---|---|---|
+| 1 | An active `account_block` | `ACCOUNT_BLOCKED` |
+| 2 | More than 5 payments in the last 60 s, rejected ones included (A-5) | `VELOCITY_BLOCKED`, plus a 10-minute `VELOCITY` block |
+| 3 | `total` above the single limit, or below 5 EGP | `EXCEEDS_SINGLE_LIMIT` / `BELOW_MINIMUM_AMOUNT` |
+| 4 | Today's non-`REJECTED` total would exceed the daily limit (A-3, A-4) | `EXCEEDS_DAILY_LIMIT` |
+| 5 | The wallet cannot cover the hold | `INSUFFICIENT_FUNDS` |
+
+A refusal is still a payment: the row is created, ends `REJECTED`, keeps its `rejection_reason` and
+writes no ledger entry. The attempt stays in the table, so a replay with the same key returns the
+same refusal, a retry after a top-up needs a new key, and a refused attempt does not stop the same
+inquiry being paid later.
+
 ## Payment life cycle
 
 A payment is in exactly one state. Only these transitions exist (brief §2.5, FR-11); anything else is
