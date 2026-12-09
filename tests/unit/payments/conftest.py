@@ -55,7 +55,14 @@ def build_catalog(db: Session) -> tuple[BillerService, FeeRule]:
     return biller_service, fee_rule
 
 
-def build_payment(db: Session, holder: AccountHolder, status: str = "INITIATED") -> Payment:
+def build_payment(
+    db: Session,
+    holder: AccountHolder,
+    status: str = "INITIATED",
+    *,
+    amount: Decimal = AMOUNT,
+    fee: Decimal = FEE,
+) -> Payment:
     """A payment with the catalog rows it needs; the status is set directly, not transitioned."""
     biller_service, fee_rule = build_catalog(db)
 
@@ -65,11 +72,11 @@ def build_payment(db: Session, holder: AccountHolder, status: str = "INITIATED")
         wallet_id=accounts.wallet_of(db, holder.id).id,
         biller_service_id=biller_service.id,
         input_fields={"meterNumber": "123"},
-        amount=AMOUNT,
-        service_fee=FEE,
-        total=TOTAL,
+        amount=amount,
+        service_fee=fee,
+        total=amount + fee,
         fee_rule_id=fee_rule.id,
-        fee_snapshot={"fee_type": "FIXED", "fixed_amount": str(FEE)},
+        fee_snapshot={"fee_type": "FIXED", "fixed_amount": str(fee)},
         status=status,
     )
 
@@ -81,10 +88,16 @@ def build_payment(db: Session, holder: AccountHolder, status: str = "INITIATED")
 
 @pytest.fixture
 def make_payment(db: Session):
-    """make_payment(holder, status="INITIATED") in the test's rolled-back session."""
+    """make_payment(holder, status="INITIATED", amount=..., fee=...) in the test's session."""
 
-    def make(holder: AccountHolder, status: str = "INITIATED") -> Payment:
-        return build_payment(db, holder, status)
+    def make(
+        holder: AccountHolder,
+        status: str = "INITIATED",
+        *,
+        amount: Decimal = AMOUNT,
+        fee: Decimal = FEE,
+    ) -> Payment:
+        return build_payment(db, holder, status, amount=amount, fee=fee)
 
     return make
 
