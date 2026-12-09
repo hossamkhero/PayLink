@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, func
+from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from paylink.shared.db import RATE, Base, set_on_insert, uuid_pk
@@ -97,7 +97,11 @@ class PaymentTransitionRule(Base):
 
 
 class PaymentStateHistory(Base):
-    """Every applied transition. The creation row has no from_state, so no rule applies to it."""
+    """Every applied transition, numbered per payment.
+
+    The creation row has no from_state, so no rule applies to it. `sequence` exists because
+    `created_at` is `now()`, which is the same for every row written in one transaction.
+    """
 
     __tablename__ = "payment_state_history"
     __table_args__ = (
@@ -105,6 +109,7 @@ class PaymentStateHistory(Base):
             ["from_state", "to_state"],
             ["payment_transition_rule.from_state", "payment_transition_rule.to_state"],
         ),
+        UniqueConstraint("payment_id", "sequence"),
     )
 
     id: Mapped[UUID] = uuid_pk()
@@ -112,4 +117,5 @@ class PaymentStateHistory(Base):
     from_state: Mapped[str | None]
     to_state: Mapped[str]
     event: Mapped[str]
+    sequence: Mapped[int]
     created_at: Mapped[datetime] = set_on_insert()
