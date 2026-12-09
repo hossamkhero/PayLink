@@ -124,3 +124,57 @@ def test_the_velocity_window_counts_rejected_payments(
 
     assert payment.status == "REJECTED"
     assert payment.rejection_reason == "VELOCITY_BLOCKED"
+
+
+def test_the_single_limit_allows_exactly_the_limit(
+    db: Session,
+    make_customer,
+    make_inquiry,
+    fund,
+) -> None:
+    verified = make_customer("01000000004", name="Verified", level="VERIFIED")
+
+    fund(verified, "10001.00")
+
+    payment = pay(
+        db, make_inquiry(verified, amount=Decimal("10000.00"), fee=Decimal("0.00")), verified
+    )
+
+    assert payment.status == "FUNDS_HELD"
+
+
+def test_the_daily_limit_allows_exactly_the_limit(
+    db: Session,
+    sara: AccountHolder,
+    make_payment,
+    make_inquiry,
+    fund,
+) -> None:
+    make_payment(sara, status="COMPLETED", amount=Decimal("4800.00"), fee=Decimal("0.00"))
+    fund(sara, "500.00")
+
+    payment = pay(db, make_inquiry(sara, amount=Decimal("200.00"), fee=Decimal("0.00")), sara)
+
+    assert payment.status == "FUNDS_HELD"
+
+
+def test_the_seventh_payment_sees_the_velocity_block(
+    db: Session,
+    sara: AccountHolder,
+    make_payment,
+    make_inquiry,
+    fund,
+) -> None:
+    for _ in range(5):
+        make_payment(sara, status="COMPLETED")
+
+    fund(sara, "500.00")
+
+    sixth = pay(db, make_inquiry(sara), sara)
+
+    assert sixth.rejection_reason == "VELOCITY_BLOCKED"
+
+    seventh = pay(db, make_inquiry(sara), sara, key="one-tap-124")
+
+    assert seventh.status == "REJECTED"
+    assert seventh.rejection_reason == "ACCOUNT_BLOCKED"

@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from paylink.accounts import service as accounts
+from paylink.fraud import service as fraud
 from paylink.payments import states
 from paylink.payments.models import IdempotencyRecord, Inquiry, Payment, PaymentStateHistory
 from paylink.shared.audit import Actor
@@ -154,17 +155,25 @@ def pay(db: Session, inquiry: Inquiry, idempotency_key: str, actor: Actor) -> Pa
     """Confirm an inquiry: one payment and one hold, from FUNDS_HELD (US-10, US-11).
 
     Everything the payment needs is already on the inquiry, so no amount comes from the client.
-    The hold and the first transition run inside the idempotency savepoint: if the hold is refused,
-    the key is not claimed and a retry starts clean.
+
+    A refusal is a payment too. The row is written before the checks run, the fraud chain and the
+    hold decide whether it can move on, and a refused attempt ends REJECTED with its reason. The
+    payment and its idempotency key are written together, so a replay gets the same refusal back
+    and a retry after a top-up needs a new key (US-19, FR-18).
 
     An inquiry is paid once. A replay with the same key still gets its payment back; a new key for
-    an inquiry that already has a payment is a second request for the same bill and is refused. The
-    unique inquiry_id settles two such requests that race past the check.
+    an inquiry that already has an accepted payment is a second request for the same bill and is
+    refused. Attempts that ended REJECTED do not occupy the inquiry, so the customer can try again.
     """
 
     def create() -> Payment:
         if inquiry.expires_at <= datetime.now(UTC):
             raise Unprocessable("This inquiry has expired. Run it again.", code="INQUIRY_EXPIRED")
+
+        # Lock before the payment row exists: the insert takes a KEY SHARE lock on this account
+        # (its foreign key) and on the wallet, and upgrading after the insert would deadlock two
+        # submissions that both wait on the other's key-share lock.
+        fraud.lock_account(db, inquiry.account_holder_id)
 
         if paid(db, inquiry):
             raise already_paid()
@@ -187,30 +196,69 @@ def pay(db: Session, inquiry: Inquiry, idempotency_key: str, actor: Actor) -> Pa
         db.add(payment)
         db.flush()
 
-        accounts.hold(
-            db,
-            wallet.id,
-            payment.total,
-            actor=actor,
-            payment_id=payment.id,
-            correlation_id=payment.correlation_id,
-        )
+        # The row exists before the checks, so the daily and velocity counts include this attempt.
+        reason = fraud.check(db, payment)
+
+        if reason is not None:
+            return reject(db, payment, reason)
+
+        try:
+            accounts.hold(
+                db,
+                wallet.id,
+                payment.total,
+                actor=actor,
+                payment_id=payment.id,
+                correlation_id=payment.correlation_id,
+            )
+        except accounts.InsufficientFunds:
+            return reject(db, payment, "INSUFFICIENT_FUNDS")
+
         transition(db, payment, states.PaymentEvent.FUNDS_HELD)
 
         return payment
 
     try:
         return submit_payment(db, inquiry.account_holder_id, idempotency_key, create)
+    except Conflict as error:
+        # The account lock made this request wait for the first one. If this is the same key, that
+        # first payment is the answer even though the key was not visible when we started.
+        record = record_for(db, inquiry.account_holder_id, idempotency_key)
+
+        if error.code == "INQUIRY_ALREADY_PAID" and record is not None:
+            return payment_for(db, record)
+
+        raise
     except IntegrityError:
-        # Another key paid this inquiry after our check; the unique inquiry_id refused this one.
+        # Another key paid this inquiry after our check; the partial unique index refused this one.
         if paid(db, inquiry):
             raise already_paid() from None
 
         raise
 
 
+def reject(db: Session, payment: Payment, reason: str) -> Payment:
+    """End a refused attempt REJECTED, keeping the reason for the customer and support."""
+    transition(db, payment, states.PaymentEvent.REJECTED)
+
+    # After transition(): its refresh would drop a value set before the lock.
+    payment.rejection_reason = reason
+    db.flush()
+
+    return payment
+
+
 def paid(db: Session, inquiry: Inquiry) -> bool:
-    return db.scalar(select(Payment.id).where(Payment.inquiry_id == inquiry.id)) is not None
+    """Whether an accepted payment exists for the inquiry. Refused attempts do not count."""
+    return (
+        db.scalar(
+            select(Payment.id).where(
+                Payment.inquiry_id == inquiry.id,
+                Payment.status != states.PaymentStatus.REJECTED.value,
+            )
+        )
+        is not None
+    )
 
 
 def already_paid() -> Conflict:

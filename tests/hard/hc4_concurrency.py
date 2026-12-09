@@ -2,7 +2,8 @@
 
 100.00 available, two 80.00 payments at the same moment. Exactly one is FUNDS_HELD, the other is
 REJECTED for insufficient funds, and available never goes negative. The hold's wallet lock is the
-authority; the fraud chain's account lock is what makes the daily and velocity counts stable.
+authority; the fraud chain's account lock is what makes the daily and velocity counts stable, and
+it has to be taken before the payment insert or the rows' foreign-key locks deadlock.
 """
 
 import threading

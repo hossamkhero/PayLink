@@ -5,7 +5,15 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, UniqueConstraint, func
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from paylink.shared.db import RATE, Base, set_on_insert, uuid_pk
@@ -43,6 +51,16 @@ class Payment(Base):
         ),
         CheckConstraint("payer_type = 'CUSTOMER'", name="payer_type"),
         CheckConstraint("agent_type = 'AGENT'", name="agent_type"),
+        # An inquiry is paid once, but a refused attempt must stay as an audit row without
+        # blocking the retry (FR-18). Postgres partial indexes skip the rejected attempts.
+        Index(
+            "uq_payment_inquiry_id_paid",
+            "inquiry_id",
+            unique=True,
+            postgresql_where=text("status <> 'REJECTED'"),
+        ),
+        # The daily and velocity checks count this account's payments by time.
+        Index("ix_payment_account_holder_created", "account_holder_id", "created_at"),
     )
 
     id: Mapped[UUID] = uuid_pk()
@@ -54,7 +72,7 @@ class Payment(Base):
     initiated_by_agent_id: Mapped[UUID | None]
     agent_type: Mapped[str | None]
     biller_service_id: Mapped[UUID] = mapped_column(ForeignKey("biller_service.id"))
-    inquiry_id: Mapped[UUID | None] = mapped_column(ForeignKey("inquiry.id"), unique=True)
+    inquiry_id: Mapped[UUID | None] = mapped_column(ForeignKey("inquiry.id"))
     input_fields: Mapped[dict[str, Any]]
     amount: Mapped[Decimal]
     service_fee: Mapped[Decimal]
