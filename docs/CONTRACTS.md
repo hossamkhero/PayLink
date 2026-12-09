@@ -15,6 +15,7 @@ owner's yes before code depends on them.
 | `Actor`, `SYSTEM`, `record_money`, `record_admin` | `shared/audit.py` | Every money movement writes a MONEY row |
 | `CurrentUserDep`, `require_role` | `shared/auth.py` | Roles: `CUSTOMER`, `AGENT`, `ADMIN`, `SUPPORT`, `RISK`, `FINANCE` |
 | `submit_payment(db, holder_id, key, create_payment)` | `payments/service.py` (FR-10 branch) | One payment per `(holder, key)`, safe under a race |
+| `check(db, payment)`, `lock_account(db, holder_id)` | `fraud/service.py` (FR-18 branch) | The refusal chain in `RULES.md`. Lock the account before inserting the payment, or the foreign-key locks deadlock |
 
 ## What payments needs from other modules
 
@@ -140,8 +141,8 @@ reference returns `404 PAYMENT_NOT_FOUND`, so a reference does not reveal that a
 
 ## Reason codes
 
-Rejections: `EXCEEDS_SINGLE_LIMIT`, `EXCEEDS_DAILY_LIMIT`, `INSUFFICIENT_FUNDS`,
-`VELOCITY_BLOCKED`, `ACCOUNT_BLOCKED`.
+Rejections: `EXCEEDS_SINGLE_LIMIT`, `EXCEEDS_DAILY_LIMIT`, `BELOW_MINIMUM_AMOUNT`,
+`INSUFFICIENT_FUNDS`, `VELOCITY_BLOCKED`, `ACCOUNT_BLOCKED`.
 
 Failures: store the biller's `raw_code` on the payment and a customer-safe `failure_reason` for the
 SMS. `UNKNOWN` is never auto-refunded (BR-17).
