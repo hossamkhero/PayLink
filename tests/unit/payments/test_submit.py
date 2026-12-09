@@ -8,8 +8,10 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from paylink.accounts import service as accounts
@@ -95,15 +97,52 @@ def test_the_same_key_charges_once(
     assert accounts.balance(db, wallet).available == Decimal("147.50")
 
 
-def test_a_different_key_creates_a_second_payment(
+def test_a_different_key_cannot_pay_the_same_inquiry_twice(
     sara_client: TestClient, sara: AccountHolder, make_inquiry, fund, db: Session
 ) -> None:
+    """Two tabs, or an app that makes a new key per tap: the bill is still paid once."""
     fund(sara, "1000.00")
     inquiry = make_inquiry(sara)
 
     first = submit(sara_client, inquiry, key="first")
     second = submit(sara_client, inquiry, key="second")
 
+    assert first.status_code == 201, first.text
+    assert second.status_code == 409
+    assert second.json()["error"]["code"] == "INQUIRY_ALREADY_PAID"
+    assert payments_of(db, sara) == 1
+    assert len(entries_for(db, UUID(first.json()["id"]))) == 1
+
+    wallet = accounts.wallet_of(db, sara.id).id
+    assert accounts.balance(db, wallet).held == TOTAL
+
+
+def test_the_database_refuses_a_second_payment_for_one_inquiry(
+    sara: AccountHolder, make_inquiry, make_payment, db: Session
+) -> None:
+    """The service check can race; the unique inquiry_id is what makes the rule hold."""
+    inquiry = make_inquiry(sara)
+    first = make_payment(sara)
+    first.inquiry_id = inquiry.id
+    db.flush()
+
+    second = make_payment(sara)
+
+    with pytest.raises(IntegrityError), db.begin_nested():
+        second.inquiry_id = inquiry.id
+        db.flush()
+
+
+def test_two_inquiries_for_the_same_bill_are_two_payments(
+    sara_client: TestClient, sara: AccountHolder, make_inquiry, fund, db: Session
+) -> None:
+    """Paying the same bill again on purpose takes a new inquiry, and that is allowed."""
+    fund(sara, "1000.00")
+
+    first = submit(sara_client, make_inquiry(sara), key="first")
+    second = submit(sara_client, make_inquiry(sara), key="second")
+
+    assert first.status_code == second.status_code == 201
     assert first.json()["id"] != second.json()["id"]
     assert payments_of(db, sara) == 2
 
