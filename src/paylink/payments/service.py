@@ -12,7 +12,7 @@ from paylink.accounts import service as accounts
 from paylink.payments import states
 from paylink.payments.models import IdempotencyRecord, Inquiry, Payment, PaymentStateHistory
 from paylink.shared.audit import Actor
-from paylink.shared.errors import NotFound, Unprocessable
+from paylink.shared.errors import Conflict, NotFound, Unprocessable
 
 
 def submit_payment(
@@ -156,11 +156,18 @@ def pay(db: Session, inquiry: Inquiry, idempotency_key: str, actor: Actor) -> Pa
     Everything the payment needs is already on the inquiry, so no amount comes from the client.
     The hold and the first transition run inside the idempotency savepoint: if the hold is refused,
     the key is not claimed and a retry starts clean.
+
+    An inquiry is paid once. A replay with the same key still gets its payment back; a new key for
+    an inquiry that already has a payment is a second request for the same bill and is refused. The
+    unique inquiry_id settles two such requests that race past the check.
     """
 
     def create() -> Payment:
         if inquiry.expires_at <= datetime.now(UTC):
             raise Unprocessable("This inquiry has expired. Run it again.", code="INQUIRY_EXPIRED")
+
+        if paid(db, inquiry):
+            raise already_paid()
 
         wallet = accounts.wallet_of(db, inquiry.account_holder_id)
         payment = Payment(
@@ -192,4 +199,22 @@ def pay(db: Session, inquiry: Inquiry, idempotency_key: str, actor: Actor) -> Pa
 
         return payment
 
-    return submit_payment(db, inquiry.account_holder_id, idempotency_key, create)
+    try:
+        return submit_payment(db, inquiry.account_holder_id, idempotency_key, create)
+    except IntegrityError:
+        # Another key paid this inquiry after our check; the unique inquiry_id refused this one.
+        if paid(db, inquiry):
+            raise already_paid() from None
+
+        raise
+
+
+def paid(db: Session, inquiry: Inquiry) -> bool:
+    return db.scalar(select(Payment.id).where(Payment.inquiry_id == inquiry.id)) is not None
+
+
+def already_paid() -> Conflict:
+    return Conflict(
+        "This inquiry is already paid. Run a new inquiry to pay again.",
+        code="INQUIRY_ALREADY_PAID",
+    )
