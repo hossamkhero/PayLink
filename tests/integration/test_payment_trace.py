@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from paylink.accounts.models import AccountHolder
 from paylink.catalog.models import BillerService
 from paylink.integrations.models import BillerCallbackLog, BillerCallLog
 from paylink.notifications.models import Notification
@@ -145,3 +146,41 @@ def test_staff_readers_can_search(
 
     assert response.status_code == 200, response.text
     assert response.json()["payment"]["reference"] == payment.reference
+
+
+def test_the_trace_includes_the_inquiry_call(
+    support_client: TestClient,
+    db: Session,
+    sara: AccountHolder,
+    make_inquiry,
+    payment: Payment,
+) -> None:
+    inquiry = make_inquiry(sara)
+
+    payment.inquiry_id = inquiry.id
+    db.flush()
+
+    service = db.get(BillerService, payment.biller_service_id)
+
+    assert service is not None
+
+    db.add(
+        BillerCallLog(
+            biller_id=service.biller_id,
+            payment_id=None,
+            inquiry_id=inquiry.id,
+            operation="INQUIRY",
+            request_body='{"meterNumber":"123"}',
+            response_body='{"amountDue":"350.00"}',
+            outcome="ACCEPTED",
+            http_status=200,
+            duration_ms=80,
+            created_at=datetime.now(UTC),
+        )
+    )
+    db.flush()
+
+    response = support_client.get(f"/payments/{payment.reference}/trace")
+
+    assert response.status_code == 200, response.text
+    assert [row["operation"] for row in response.json()["biller_calls"]] == ["INQUIRY"]
