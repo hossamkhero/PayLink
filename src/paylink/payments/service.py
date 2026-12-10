@@ -1,6 +1,7 @@
 """Use cases. This is the module's public interface: other modules call only this file."""
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -10,6 +11,8 @@ from sqlalchemy.orm import Session
 
 from paylink.accounts import service as accounts
 from paylink.fraud import service as fraud
+from paylink.integrations.models import BillerCallbackLog, BillerCallLog
+from paylink.notifications.models import Notification
 from paylink.payments import states
 from paylink.payments.models import IdempotencyRecord, Inquiry, Payment, PaymentStateHistory
 from paylink.shared.audit import Actor
@@ -134,6 +137,45 @@ def history(db: Session, payment_id: UUID) -> Sequence[PaymentStateHistory]:
         .where(PaymentStateHistory.payment_id == payment_id)
         .order_by(PaymentStateHistory.sequence)
     ).all()
+
+
+@dataclass(frozen=True)
+class PaymentTrace:
+    """Everything support needs about one payment (US-21, FR-20)."""
+
+    payment: Payment
+    state_history: Sequence[PaymentStateHistory]
+    biller_calls: Sequence[BillerCallLog]
+    biller_callbacks: Sequence[BillerCallbackLog]
+    notifications: Sequence[Notification]
+
+
+def trace(db: Session, reference: str) -> PaymentTrace:
+    """The payment, its transitions, and the biller and notification logs around it.
+
+    The logs belong to other modules, so they are read here and never written (STRUCTURE.md).
+    """
+    payment = by_reference(db, reference)
+
+    return PaymentTrace(
+        payment=payment,
+        state_history=history(db, payment.id),
+        biller_calls=db.scalars(
+            select(BillerCallLog)
+            .where(BillerCallLog.payment_id == payment.id)
+            .order_by(BillerCallLog.created_at, BillerCallLog.id)
+        ).all(),
+        biller_callbacks=db.scalars(
+            select(BillerCallbackLog)
+            .where(BillerCallbackLog.payment_id == payment.id)
+            .order_by(BillerCallbackLog.received_at, BillerCallbackLog.id)
+        ).all(),
+        notifications=db.scalars(
+            select(Notification)
+            .where(Notification.payment_id == payment.id)
+            .order_by(Notification.created_at, Notification.id)
+        ).all(),
+    )
 
 
 def inquiry_for(db: Session, inquiry_id: UUID, account_holder_id: UUID) -> Inquiry:
