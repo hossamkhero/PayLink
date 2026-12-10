@@ -106,6 +106,10 @@ def single_limit(db: Session, payment: Payment) -> str | None:
     if payment.total > policy.single_limit:
         return "EXCEEDS_SINGLE_LIMIT"
 
+    return None
+
+
+def minimum_amount(db: Session, payment: Payment) -> str | None:
     if payment.total < get_settings().min_payment:
         return "BELOW_MINIMUM_AMOUNT"
 
@@ -158,4 +162,4 @@ def day_bounds_utc() -> tuple[datetime, datetime]:
 
 
 # The order is deliberate: a block or a velocity burst explains the refusal before the amount does.
-RULES: tuple[Rule, ...] = (blocked, velocity, single_limit, daily_limit)
+RULES: tuple[Rule, ...] = (blocked, velocity, single_limit, minimum_amount, daily_limit)

@@ -41,9 +41,10 @@ authority on whether the money is there.
 |---|---|---|
 | 1 | An active `account_block` | `ACCOUNT_BLOCKED` |
 | 2 | More than 5 payments in the last 60 s, rejected ones included (A-5) | `VELOCITY_BLOCKED`, plus a 10-minute `VELOCITY` block |
-| 3 | `total` above the single limit, or below 5 EGP | `EXCEEDS_SINGLE_LIMIT` / `BELOW_MINIMUM_AMOUNT` |
-| 4 | Today's non-`REJECTED` total would exceed the daily limit (A-3, A-4) | `EXCEEDS_DAILY_LIMIT` |
-| 5 | The wallet cannot cover the hold | `INSUFFICIENT_FUNDS` |
+| 3 | `total` above the single limit (A-9) | `EXCEEDS_SINGLE_LIMIT` |
+| 4 | `total` below 5 EGP (BR-2) | `BELOW_MINIMUM_AMOUNT` |
+| 5 | Today's non-`REJECTED` total would exceed the daily limit (A-3, A-4) | `EXCEEDS_DAILY_LIMIT` |
+| 6 | The wallet cannot cover the hold | `INSUFFICIENT_FUNDS` |
 
 A refusal is still a payment: the row is created, ends `REJECTED`, keeps its `rejection_reason` and
 writes no ledger entry. The attempt stays in the table, so a replay with the same key returns the
