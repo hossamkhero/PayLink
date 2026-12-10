@@ -5,8 +5,9 @@ in flight, and a different key for the same bill. The key decides, not the paylo
 its key are written together, so a duplicate either finds the committed key or loses the unique-key
 race and is answered with the winner's payment (BR-18).
 
-The file is self-contained on purpose: it is the hard-case home for the rest of the HC suite, so it
-does not depend on the payments module's test fixtures.
+The in-flight case commits its rows from its own sessions, so it can't use the rolled-back `db`
+fixtures; this file builds those rows itself (`top_up`, `add_inquiry`). The other cases use the
+shared fixtures in tests/conftest.py.
 """
 
 import threading
