@@ -26,7 +26,10 @@ owner's yes before code depends on them.
 | `catalog.service` | `list_active(db) -> Sequence[Biller]` | Amira | US-06 |
 | `fees.service` | `quote(db, service, amount) -> FeeQuote` | Amira | `amountDue`, `serviceFee`, `total`, `feeRuleId`, `promotionId`, `snapshot` |
 | `fees.service` | `commission(db, agent, service_fee) -> Commission` | Amira | BR-7, 40% of the fee to the agent's wallet |
-| `integrations` | `build_adapter(adapter_key, config, timeout_seconds)` | Youssef | One adapter per biller |
+| `integrations.service` | `inquire(db, biller, input_fields, *, inquiry_id) -> BillerResult` | Youssef | Build the adapter, time the call and write `BillerCallLog` (FR-8) |
+| `integrations.service` | `pay(db, biller, request, *, payment_id) -> BillerResult` | Youssef | Same for a payment call (FR-9) |
+| `integrations.service` | `check_status(db, biller, reference, *, payment_id) -> BillerResult` | Youssef | Re-query an `UNKNOWN` payment (FR-13, BR-10) |
+| `payments.service` | `apply_callback(db, callback_log) -> Payment` | Mohamed | Apply an already-logged callback exactly once (FR-14) |
 | `notifications.service` | `queue_payment_result(db, payment, status) -> Sequence[Notification]` | Hossam | SMS and push on COMPLETED and FAILED |
 | `accounts.service` | `hold`, `release`, `capture` | existing | The money side of steps 5 and 7 |
 
@@ -37,6 +40,22 @@ FR-8 must store that `fee_rule_id` on the inquiry row (migration 0004 added the 
 copies it, so the rule that quoted the bill is the rule the payment records.
 
 `Commission` should carry: `rate`, `amount`.
+
+## Who writes the biller logs
+
+`payments/` never writes `biller_call_log` or `biller_callback_log` (STRUCTURE.md). The integration
+service owns both:
+
+- `integrations.service.inquire/pay/check_status` build the adapter, apply the biller timeout, write
+  one `BillerCallLog` row per attempt (request body, response body, outcome, HTTP status, duration)
+  and return the typed `BillerResult`.
+- The adapter result must expose the raw request and response it logged, not only the mapped reason,
+  so support sees what the biller actually said (US-21).
+- `POST /callbacks/topupnet` logs the callback first, then calls `payments.service.apply_callback`.
+  The partial unique index on `(biller_id, dedupe_key)` where `processing_result = 'APPLIED'` is what
+  makes a duplicate harmless (HC6).
+
+`build_adapter` stays internal to `integrations/`; payments calls the service functions above.
 
 ## What payments exposes
 
@@ -152,7 +171,7 @@ SMS. `UNKNOWN` is never auto-refunded (BR-17).
 | Owner | Must provide | Blocks |
 |---|---|---|
 | Amira | `catalog.service` and `fees.service` signatures above, plus the 3 billers and fee rules seeded | FR-8, FR-9, FR-17 |
-| Youssef | Three adapters and mocks in compose: 12 s delay, refusal, duplicate callback | HC2, HC3, HC6 |
+| Youssef | Three adapters, the `integrations.service` call wrappers that log `BillerCallLog`, and mocks in compose: 12 s delay, refusal, duplicate callback | FR-8, FR-9, FR-13, HC2, HC3, HC6 |
 | Hossam | `notifications.service.queue_payment_result` | US-22 completion step |
 | Mohamed | Payments API, fraud chain, support search, hard-case tests | HC1, HC4, demo |
 | Team | `.env.example`, mock services in compose, coverage gate | Phase 2 sign-off |
