@@ -47,6 +47,7 @@ copies it, so the rule that quoted the bill is the rule the payment records.
 | `transition(db, payment, event)` | FR-11, ready | Locks the payment row, writes `payment_state_history` |
 | `by_reference(db, reference)` | ready | US-21, raises `PAYMENT_NOT_FOUND` |
 | `history(db, payment_id)` | ready | Transitions, oldest first |
+| `trace(db, reference)` | FR-20, ready | Payment + state history + biller calls/callbacks + notifications for support; reads the other modules' logs, never writes them |
 | `inquiry_for(db, inquiry_id, holder_id)` | ready | Another customer's inquiry is `INQUIRY_NOT_FOUND` |
 | `inquire(...)` | proposed | Resolves catalog + fees + adapter inquiry |
 
@@ -126,10 +127,30 @@ GET /payments/{reference}/history
 200 [
   { "from_state": "INITIATED", "to_state": "FUNDS_HELD", "event": "FUNDS_HELD", "created_at": "..." }
 ]
+
+GET /payments/{reference}/trace          # SUPPORT, ADMIN, FINANCE
+
+200 {
+  "payment": { "...same as GET /payments/{reference}..." },
+  "state_history": [ "...same as /history..." ],
+  "biller_calls": [
+    { "operation": "PAY", "outcome": "ACCEPTED", "http_status": 200, "duration_ms": 120,
+      "request_body": "...", "response_body": "...", "created_at": "..." }
+  ],
+  "biller_callbacks": [
+    { "biller_reference": "...", "external_event_id": "...", "callback_status": "SUCCESS",
+      "dedupe_key": "...", "payload": {}, "processing_result": "APPLIED", "received_at": "..." }
+  ],
+  "notifications": [
+    { "channel": "SMS", "message": "...", "status": "SENT", "attempts": 1, "last_error": null,
+      "next_attempt_at": null, "sent_at": "...", "created_at": "..." }
+  ]
+}
 ```
 
 The owner reads their own payment; `SUPPORT`, `ADMIN` and `FINANCE` read anyone's. Another customer's
 reference returns `404 PAYMENT_NOT_FOUND`, so a reference does not reveal that a payment exists (US-21).
+The trace with raw biller bodies is staff-only; the owner uses the payment and history endpoints.
 
 ## Ids, keys and callbacks
 
