@@ -36,3 +36,4 @@ hurl --test --variable host=http://localhost:8080 manual/*.hurl
 | File | Flow |
 |---|---|
 | `pay-a-bill.hurl` | Sara's payment from docs/RULES.md. Only login works so far; it lists the steps to add as their endpoints land. |
+| `demo.md` | The 8-minute Phase 2 demo script: happy path, failed/refunded payment, support trace and deploy. |
