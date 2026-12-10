@@ -9,12 +9,14 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from paylink.accounts.models import AccountBlock, AccountHolder
 from paylink.payments import service as payments
 from paylink.payments.models import Inquiry
 from paylink.shared.audit import Actor
+from paylink.shared.models import AuditLog
 
 
 def pay(db: Session, inquiry: Inquiry, holder: AccountHolder, key: str = "one-tap-123"):
@@ -178,3 +180,36 @@ def test_the_seventh_payment_sees_the_velocity_block(
 
     assert seventh.status == "REJECTED"
     assert seventh.rejection_reason == "ACCOUNT_BLOCKED"
+
+
+def test_the_velocity_block_is_an_audited_admin_action(
+    db: Session,
+    sara: AccountHolder,
+    make_payment,
+    make_inquiry,
+    fund,
+) -> None:
+    for _ in range(5):
+        make_payment(sara, status="COMPLETED")
+
+    fund(sara, "500.00")
+
+    sixth = pay(db, make_inquiry(sara), sara)
+
+    audit = db.scalars(
+        select(AuditLog).where(
+            AuditLog.audit_type == "ADMIN",
+            AuditLog.entity_id == sara.id,
+        )
+    ).one()
+
+    assert audit.actor_id is None
+    assert audit.actor_type == "SYSTEM"
+    assert audit.action == "BLOCK_ACCOUNT"
+    assert audit.reason_code == "VELOCITY"
+    assert audit.entity_type == "account_holder"
+    assert audit.after_state is not None
+    assert audit.after_state["reason_code"] == "VELOCITY"
+    assert audit.details is not None
+    assert audit.details["payment_id"] == str(sixth.id)
+    assert audit.details["payments_in_window"] == 6
