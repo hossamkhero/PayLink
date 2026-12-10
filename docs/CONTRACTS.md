@@ -151,6 +151,8 @@ GET /payments/{reference}/trace          # SUPPORT, ADMIN, FINANCE
 The owner reads their own payment; `SUPPORT`, `ADMIN` and `FINANCE` read anyone's. Another customer's
 reference returns `404 PAYMENT_NOT_FOUND`, so a reference does not reveal that a payment exists (US-21).
 The trace with raw biller bodies is staff-only; the owner uses the payment and history endpoints.
+`biller_calls` includes the inquiry call that produced the bill (linked by `inquiry_id`) and every
+payment call (linked by `payment_id`).
 
 ## Ids, keys and callbacks
 
