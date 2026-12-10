@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -157,12 +157,18 @@ def trace(db: Session, reference: str) -> PaymentTrace:
     """
     payment = by_reference(db, reference)
 
+    # A payment call has payment_id; the inquiry call that produced the bill has only inquiry_id.
+    call_filters = [BillerCallLog.payment_id == payment.id]
+
+    if payment.inquiry_id is not None:
+        call_filters.append(BillerCallLog.inquiry_id == payment.inquiry_id)
+
     return PaymentTrace(
         payment=payment,
         state_history=history(db, payment.id),
         biller_calls=db.scalars(
             select(BillerCallLog)
-            .where(BillerCallLog.payment_id == payment.id)
+            .where(or_(*call_filters))
             .order_by(BillerCallLog.created_at, BillerCallLog.id)
         ).all(),
         biller_callbacks=db.scalars(
