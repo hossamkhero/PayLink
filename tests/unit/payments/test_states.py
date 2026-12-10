@@ -39,7 +39,14 @@ def test_the_happy_path_reaches_completed(db: Session, sara: AccountHolder, make
         payments.transition(db, payment, event)
 
     assert payment.status == PaymentStatus.COMPLETED
-    assert db.scalar(select(func.count()).select_from(PaymentStateHistory)) == 3
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(PaymentStateHistory)
+            .where(PaymentStateHistory.payment_id == payment.id)
+        )
+        == 3
+    )
 
 
 def test_a_completed_payment_is_final(db: Session, sara: AccountHolder, make_payment) -> None:
@@ -50,7 +57,14 @@ def test_a_completed_payment_is_final(db: Session, sara: AccountHolder, make_pay
             payments.transition(db, payment, event)
 
     assert payment.status == PaymentStatus.COMPLETED
-    assert db.scalar(select(func.count()).select_from(PaymentStateHistory)) == 0
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(PaymentStateHistory)
+            .where(PaymentStateHistory.payment_id == payment.id)
+        )
+        == 0
+    )
 
 
 def test_unknown_never_refunds_directly_and_failed_does(
@@ -88,7 +102,9 @@ def test_every_applied_transition_writes_history(
     payment = make_payment(sara)
     payments.transition(db, payment, PaymentEvent.FUNDS_HELD)
 
-    history = db.scalars(select(PaymentStateHistory)).one()
+    history = db.scalars(
+        select(PaymentStateHistory).where(PaymentStateHistory.payment_id == payment.id)
+    ).one()
 
     assert history.payment_id == payment.id
     assert history.from_state == "INITIATED"

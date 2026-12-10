@@ -108,8 +108,20 @@ def test_the_same_key_returns_the_first_payment(db: Session, sara: AccountHolder
 
     assert second.id == first.id
     assert calls == 1
-    assert db.scalar(select(func.count()).select_from(Payment)) == 1
-    assert db.scalar(select(func.count()).select_from(IdempotencyRecord)) == 1
+    assert (
+        db.scalar(
+            select(func.count()).select_from(Payment).where(Payment.account_holder_id == sara.id)
+        )
+        == 1
+    )
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(IdempotencyRecord)
+            .where(IdempotencyRecord.account_holder_id == sara.id)
+        )
+        == 1
+    )
 
 
 def test_a_different_key_creates_a_second_payment(db: Session, sara: AccountHolder) -> None:
@@ -118,7 +130,12 @@ def test_a_different_key_creates_a_second_payment(db: Session, sara: AccountHold
     second = payments.submit_payment(db, sara.id, "another-key", lambda: new_payment(context))
 
     assert second.id != first.id
-    assert db.scalar(select(func.count()).select_from(Payment)) == 2
+    assert (
+        db.scalar(
+            select(func.count()).select_from(Payment).where(Payment.account_holder_id == sara.id)
+        )
+        == 2
+    )
 
 
 def test_the_key_is_scoped_to_the_account_holder(
@@ -158,8 +175,20 @@ def test_a_failed_creation_does_not_claim_the_key(db: Session, sara: AccountHold
 
     payments.submit_payment(db, sara.id, KEY, lambda: new_payment(context))
 
-    assert db.scalar(select(func.count()).select_from(Payment)) == 1
-    assert db.scalar(select(func.count()).select_from(IdempotencyRecord)) == 1
+    assert (
+        db.scalar(
+            select(func.count()).select_from(Payment).where(Payment.account_holder_id == sara.id)
+        )
+        == 1
+    )
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(IdempotencyRecord)
+            .where(IdempotencyRecord.account_holder_id == sara.id)
+        )
+        == 1
+    )
 
 
 def test_two_concurrent_duplicates_create_one_payment(engine: Engine) -> None:
@@ -199,5 +228,19 @@ def test_two_concurrent_duplicates_create_one_payment(engine: Engine) -> None:
     assert len(set(ids)) == 1
 
     with Session(engine) as check:
-        assert check.scalar(select(func.count()).select_from(Payment)) == 1
-        assert check.scalar(select(func.count()).select_from(IdempotencyRecord)) == 1
+        assert (
+            check.scalar(
+                select(func.count())
+                .select_from(Payment)
+                .where(Payment.account_holder_id == holder_id)
+            )
+            == 1
+        )
+        assert (
+            check.scalar(
+                select(func.count())
+                .select_from(IdempotencyRecord)
+                .where(IdempotencyRecord.account_holder_id == holder_id)
+            )
+            == 1
+        )

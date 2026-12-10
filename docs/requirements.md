@@ -340,6 +340,7 @@ The new backend must therefore be correct with money. Every movement is a record
 | A-6 | ElectroCo v2 moves amounts from pounds to piasters. Do we store both v1 and v2 | Store canonical amount as `DECIMAL(12,2)` EGP; the adapter converts to/from piasters at the boundary | Keeps the domain in one unit; v2 change touches only the adapter (§2.4 grading criterion) |
 | A-7 | When a payment is in `Unknown` after all retries exhaust, what does the customer see, and is it ever auto-refunded | Shown as *"Processing — awaiting biller confirmation"*. Money stays in `held`, **never** auto-refunded | §2.5 is explicit: `Unknown` is resolved only by reconciliation, not by auto-refund |
 | A-8 | The brief says only "the system identifies Sara" (§2.2 step 1); no FR covers login | One `POST /auth/login` for everyone: customers and agents by phone, staff by email, plus a password. It sets an `httponly` session cookie backed by a `session` row | Every endpoint needs the caller and their role, and every audit row needs the "who" |
+| A-10 | US-11 AC2 says a different key with "otherwise identical fields" creates a second payment, but a payment's payload is an `inquiry_id`, and paying one inquiry twice would hold the total twice | A different key for an already-paid inquiry is `409 INQUIRY_ALREADY_PAID`; paying the same bill on purpose takes a new inquiry | The inquiry is the bill the customer confirmed. Deduplication is still by key, not payload; the inquiry rule is what prevents a double hold |
 
 ---
 
