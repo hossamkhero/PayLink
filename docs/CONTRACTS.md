@@ -147,6 +147,15 @@ Rejections: `EXCEEDS_SINGLE_LIMIT`, `EXCEEDS_DAILY_LIMIT`, `BELOW_MINIMUM_AMOUNT
 Failures: store the biller's `raw_code` on the payment and a customer-safe `failure_reason` for the
 SMS. `UNKNOWN` is never auto-refunded (BR-17).
 
+## Audit actions
+
+A rejected payment is its own record and needs no ADMIN row. The velocity block does change the
+account, so it writes one (BR-19; US-20):
+
+| Action | Reason | Actor | Entity | Details |
+|---|---|---|---|---|
+| `BLOCK_ACCOUNT` | `VELOCITY` | `SYSTEM` | `account_holder` | `payment_id`, `payments_in_window` |
+
 ## Hand-off checklist
 
 | Owner | Must provide | Blocks |
