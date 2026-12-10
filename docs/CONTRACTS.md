@@ -15,6 +15,7 @@ owner's yes before code depends on them.
 | `Actor`, `SYSTEM`, `record_money`, `record_admin` | `shared/audit.py` | Every money movement writes a MONEY row |
 | `CurrentUserDep`, `require_role` | `shared/auth.py` | Roles: `CUSTOMER`, `AGENT`, `ADMIN`, `SUPPORT`, `RISK`, `FINANCE` |
 | `submit_payment(db, holder_id, key, create_payment)` | `payments/service.py` (FR-10 branch) | One payment per `(holder, key)`, safe under a race |
+| `check(db, payment)`, `lock_account(db, holder_id)` | `fraud/service.py` (FR-18 branch) | The refusal chain in `RULES.md`. Lock the account before inserting the payment, or the foreign-key locks deadlock |
 
 ## What payments needs from other modules
 
@@ -42,7 +43,7 @@ copies it, so the rule that quoted the bill is the rule the payment records.
 | Function | Status | Notes |
 |---|---|---|
 | `submit_payment(db, holder_id, key, create_payment)` | FR-10, ready | The caller builds the payment; this claims the key |
-| `pay(db, inquiry, key, actor)` | FR-10, ready | Builds from the inquiry, holds the total, `FUNDS_HELD`. An inquiry is paid once (`INQUIRY_ALREADY_PAID`). The adapter call is FR-9, still missing |
+| `pay(db, inquiry, key, actor)` | FR-10/FR-18, ready | Builds from the inquiry, runs the fraud chain, holds the total on success (`FUNDS_HELD`). A refusal returns a `REJECTED` payment with `rejection_reason`, not an HTTP error. An inquiry is paid once (`INQUIRY_ALREADY_PAID`); rejected attempts do not count. The adapter call is FR-9, still missing |
 | `transition(db, payment, event)` | FR-11, ready | Locks the payment row, writes `payment_state_history` |
 | `by_reference(db, reference)` | ready | US-21, raises `PAYMENT_NOT_FOUND` |
 | `history(db, payment_id)` | ready | Transitions, oldest first |
@@ -86,7 +87,30 @@ froze it.
 
 An inquiry is paid once. A new key for an inquiry that already has an accepted payment is
 `409 INQUIRY_ALREADY_PAID` (two tabs, or a new key per tap); paying the same bill again takes a new
-inquiry (A-10). Migration 0005 makes `payment.inquiry_id` unique, so this holds under a race too.
+inquiry (A-10). Migration 0006 makes `payment.inquiry_id` unique **where `status <> 'REJECTED'`**, so this
+holds under a race while a refused attempt can be followed by a retry with a new key.
+
+A business refusal is a payment, not a bad request: `201` with `status: "REJECTED"` and the reason.
+Only preconditions (unknown/foreign/expired inquiry, missing key, malformed body) are `4xx`.
+
+```json
+POST /payments
+Idempotency-Key: one-tap-123
+{ "inquiry_id": "uuid" }
+
+201 {
+  "id": "uuid",
+  "reference": "PL-1A2B3C4D5E",
+  "status": "REJECTED",
+  "rejection_reason": "EXCEEDS_DAILY_LIMIT",
+  "amount": "350.00",
+  "service_fee": "2.50",
+  "total": "352.50"
+}
+```
+
+The refusal keeps its key: a replay returns the same `REJECTED` payment. A retry after a top-up must
+use a new key, and the rejected attempt does not stop the inquiry being paid.
 
 ```json
 GET /payments/{reference}
@@ -117,8 +141,8 @@ reference returns `404 PAYMENT_NOT_FOUND`, so a reference does not reveal that a
 
 ## Reason codes
 
-Rejections: `EXCEEDS_SINGLE_LIMIT`, `EXCEEDS_DAILY_LIMIT`, `INSUFFICIENT_FUNDS`,
-`VELOCITY_BLOCKED`, `ACCOUNT_BLOCKED`.
+Rejections: `EXCEEDS_SINGLE_LIMIT`, `EXCEEDS_DAILY_LIMIT`, `BELOW_MINIMUM_AMOUNT`,
+`INSUFFICIENT_FUNDS`, `VELOCITY_BLOCKED`, `ACCOUNT_BLOCKED`.
 
 Failures: store the biller's `raw_code` on the payment and a customer-safe `failure_reason` for the
 SMS. `UNKNOWN` is never auto-refunded (BR-17).

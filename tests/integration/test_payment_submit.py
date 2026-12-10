@@ -133,6 +133,22 @@ def test_the_database_refuses_a_second_payment_for_one_inquiry(
         db.flush()
 
 
+def test_a_rejected_attempt_does_not_occupy_the_inquiry(
+    sara: AccountHolder, make_inquiry, make_payment, db: Session
+) -> None:
+    """A refused attempt is kept, but it must not stop a retry after a top-up."""
+    inquiry = make_inquiry(sara)
+    rejected = make_payment(sara, status="REJECTED")
+    rejected.inquiry_id = inquiry.id
+    db.flush()
+
+    accepted = make_payment(sara)
+    accepted.inquiry_id = inquiry.id
+    db.flush()
+
+    assert accepted.inquiry_id == inquiry.id
+
+
 def test_two_inquiries_for_the_same_bill_are_two_payments(
     sara_client: TestClient, sara: AccountHolder, make_inquiry, fund, db: Session
 ) -> None:
@@ -193,24 +209,6 @@ def test_an_expired_inquiry_is_rejected(
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "INQUIRY_EXPIRED"
     assert payments_of(db, sara) == 0
-
-
-def test_insufficient_funds_leaves_the_key_usable(
-    sara_client: TestClient, sara: AccountHolder, make_inquiry, fund, db: Session
-) -> None:
-    inquiry = make_inquiry(sara)
-
-    refused = submit(sara_client, inquiry)
-
-    assert refused.status_code == 422
-    assert refused.json()["error"]["code"] == "INSUFFICIENT_FUNDS"
-    assert payments_of(db, sara) == 0
-
-    fund(sara, "500.00")
-    accepted = submit(sara_client, inquiry)
-
-    assert accepted.status_code == 201
-    assert payments_of(db, sara) == 1
 
 
 def test_a_replay_returns_the_current_status(
