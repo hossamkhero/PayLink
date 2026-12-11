@@ -229,6 +229,58 @@ def support_client(support: StaffUser, login_as: Callable[[str], TestClient]) ->
     return login_as(support.email)
 
 
+# Catalog
+
+
+@pytest.fixture
+def make_biller(db: Session) -> Callable[..., Biller]:
+    """make_biller(name, status="ACTIVE"): a biller whose code is unique to this test."""
+
+    def make(name: str = "ElectroCo", status: str = "ACTIVE") -> Biller:
+        biller = Biller(
+            code=f"{name.upper()}-{uuid4().hex[:8]}",
+            name=name,
+            protocol="REST",
+            adapter_key=name.lower(),
+            status=status,
+            config={},
+        )
+
+        db.add(biller)
+        db.flush()
+
+        return biller
+
+    return make
+
+
+@pytest.fixture
+def make_biller_service(db: Session) -> Callable[..., BillerService]:
+    """make_biller_service(biller, code, required_fields, status="ACTIVE")."""
+
+    def make(
+        biller: Biller,
+        code: str = "ELECTRICITY",
+        required_fields: list[str] | None = None,
+        status: str = "ACTIVE",
+    ) -> BillerService:
+        service = BillerService(
+            biller_id=biller.id,
+            code=code,
+            name=code.title(),
+            category=code,
+            required_fields=["meterNumber"] if required_fields is None else required_fields,
+            status=status,
+        )
+
+        db.add(service)
+        db.flush()
+
+        return service
+
+    return make
+
+
 # Payments
 
 
