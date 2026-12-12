@@ -11,9 +11,17 @@ from sqlalchemy.orm import Session
 
 from paylink.accounts import service as accounts
 from paylink.catalog import service as catalog
-from paylink.catalog.models import BillerService
+from paylink.catalog.models import Biller, BillerService
 from paylink.fraud import service as fraud
+from paylink.integrations.base import (
+    BillerAccepted,
+    BillerPending,
+    BillerRefused,
+    BillerResult,
+    PayRequest,
+)
 from paylink.integrations.models import BillerCallbackLog
+from paylink.integrations.registry import build_adapter
 from paylink.payments import states
 from paylink.payments.models import IdempotencyRecord, Inquiry, Payment, PaymentStateHistory
 from paylink.shared.audit import SYSTEM, Actor
@@ -383,3 +391,88 @@ def refund(db: Session, payment: Payment, reason: str | None = None) -> None:
     )
 
     transition(db, payment, states.PaymentEvent.HOLD_RELEASED)
+
+
+# Sending the payment to the biller (FR-9, US-10). The adapter call is integrations/'; what is
+# payments' here is the state, the money and the reference a callback will match on.
+
+BillerDelivery = Callable[[Session, Biller, PayRequest], BillerResult]
+
+SENDABLE = states.PaymentStatus.FUNDS_HELD
+
+
+def send_to_biller(
+    db: Session,
+    biller: Biller,
+    request: PayRequest,
+    *,
+    payment_id: UUID | None = None,
+) -> BillerResult:
+    """Hand the payment to the biller's adapter.
+
+    The seam is `integrations.service.pay`, which takes the same arguments and also writes the
+    `BillerCallLog`. Until it exists, payments builds the adapter from the registry, exactly as
+    `ask_biller` does: one function, one call site, and no integration table written here.
+    """
+    adapter = build_adapter(biller.adapter_key, biller.config, biller.timeout_seconds)
+
+    return adapter.pay(request)
+
+
+def send(
+    db: Session,
+    payment: Payment,
+    *,
+    deliver: BillerDelivery = send_to_biller,
+) -> Payment:
+    """Send a payment whose funds are held, then settle it by what the biller answered (US-10).
+
+    Accepted: the hold is charged and the payment completes. Refused: the hold goes back and the
+    payment ends REFUNDED. A timeout or a broken call leaves it UNKNOWN with the hold still
+    taken, because the biller may have received the request (BR-9, BR-17); a late callback or
+    reconciliation settles it later. A `BillerPending` stays SENT_TO_BILLER until its callback
+    arrives.
+    """
+    status = states.PaymentStatus(payment.status)
+
+    if status is not SENDABLE:
+        raise Conflict(
+            "This payment is not holding funds, so it cannot be sent.",
+            code="PAYMENT_NOT_SENDABLE",
+            details={"status": status.value},
+        )
+
+    service = catalog.get_service(db, payment.biller_service_id)
+    biller = catalog.get_biller(db, service.biller_id)
+    request = PayRequest(
+        reference=payment.reference,
+        amount=payment.amount,
+        input_fields=payment.input_fields,
+    )
+
+    transition(db, payment, states.PaymentEvent.SENT_TO_BILLER)
+
+    # transition() re-reads the row, so the attempt is counted afterwards.
+    payment.attempt_count += 1
+    db.flush()
+
+    return apply_answer(db, payment, deliver(db, biller, request, payment_id=payment.id))
+
+
+def apply_answer(db: Session, payment: Payment, result: BillerResult) -> Payment:
+    """Move the payment to the state the biller's answer implies."""
+    if isinstance(result, BillerAccepted):
+        payment.biller_reference = result.biller_reference or payment.biller_reference
+        db.flush()
+        complete(db, payment)
+    elif isinstance(result, BillerRefused):
+        refund(db, payment, result.reason)
+    elif isinstance(result, BillerPending):
+        payment.biller_reference = result.biller_reference or payment.biller_reference
+        db.flush()
+    else:
+        # BillerTimedOut, BillerError, or an answer we do not understand: we do not know whether
+        # the biller took the money, so the payment waits in UNKNOWN (BR-9).
+        transition(db, payment, states.PaymentEvent.TIMED_OUT)
+
+    return payment
