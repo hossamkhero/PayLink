@@ -112,7 +112,12 @@ def percentage_fee(db: Session, rule: FeeRule, amount: Money) -> RuleFee:
     """BR-4, BR-13: a share of the amount, rounded half up, but never below the minimum."""
     fee = max(money(rule.min_fee or ZERO), percent_of(amount, rule.percentage))
 
-    return RuleFee(fee, {"percentage": str(rule.percentage), "min_fee": str(rule.min_fee)})
+    details = {
+        "percentage": str(rule.percentage),
+        "min_fee": None if rule.min_fee is None else str(rule.min_fee),
+    }
+
+    return RuleFee(fee, details)
 
 
 def tiered_fee(db: Session, rule: FeeRule, amount: Money) -> RuleFee:

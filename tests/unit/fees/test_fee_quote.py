@@ -208,6 +208,16 @@ def test_the_snapshot_keeps_the_rule_so_old_payments_survive_a_rule_change(
     }
 
 
+def test_the_snapshot_of_a_rule_without_a_minimum_keeps_it_null(
+    db: Session, make_service: Callable[..., BillerService]
+) -> None:
+    service = make_service("MOBILE", "PERCENTAGE", percentage="0.0150")
+
+    quote = fees.quote(db, service, Decimal("200.00"))
+
+    assert quote.snapshot["min_fee"] is None
+
+
 def test_the_snapshot_of_a_promotion_names_it(
     db: Session, water: BillerService, make_promotion
 ) -> None:
