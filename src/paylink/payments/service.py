@@ -1,6 +1,7 @@
 """Use cases. This is the module's public interface: other modules call only this file."""
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -9,10 +10,21 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from paylink.accounts import service as accounts
+from paylink.catalog import service as catalog
+from paylink.catalog.models import Biller, BillerService
 from paylink.fraud import service as fraud
+from paylink.integrations.base import (
+    BillerAccepted,
+    BillerPending,
+    BillerRefused,
+    BillerResult,
+    PayRequest,
+)
+from paylink.integrations.models import BillerCallbackLog
+from paylink.integrations.registry import build_adapter
 from paylink.payments import states
 from paylink.payments.models import IdempotencyRecord, Inquiry, Payment, PaymentStateHistory
-from paylink.shared.audit import Actor
+from paylink.shared.audit import SYSTEM, Actor
 from paylink.shared.errors import Conflict, NotFound, Unprocessable
 
 
@@ -266,3 +278,201 @@ def already_paid() -> Conflict:
         "This inquiry is already paid. Run a new inquiry to pay again.",
         code="INQUIRY_ALREADY_PAID",
     )
+
+
+# Biller callbacks (FR-14, US-15). The endpoint that logs a callback and claims its dedupe key is
+# integrations/; what is left for payments is the money and the state, once per callback.
+
+CALLBACK_APPLIED = "APPLIED"
+CALLBACK_UNKNOWN_REFERENCE = "IGNORED_UNKNOWN_REFERENCE"
+CALLBACK_ALREADY_FINAL = "IGNORED_FINAL"
+CALLBACK_IGNORED = "IGNORED_CALLBACK"
+
+EVENTS_BY_CALLBACK_STATUS = {
+    "SUCCESS": states.PaymentEvent.CONFIRMED,
+    "FAILED": states.PaymentEvent.REFUSED,
+}
+
+
+@dataclass(frozen=True)
+class CallbackOutcome:
+    """What applying a callback did, so integrations can write it back to the log."""
+
+    payment: Payment | None
+    note: str
+
+
+def apply_callback(db: Session, callback: BillerCallbackLog) -> CallbackOutcome:
+    """Apply one biller callback to its payment (US-15 AC1-AC3).
+
+    A callback the caller has already claimed as `APPLIED` for its dedupe key reaches here once.
+    The payment may be final already (a second event id for the same bill): then nothing moves, so
+    no second charge and no second fee (AC2).
+    """
+    payment = payment_for_callback(db, callback)
+
+    if payment is None:
+        return CallbackOutcome(None, CALLBACK_UNKNOWN_REFERENCE)
+
+    status = states.PaymentStatus(payment.status)
+
+    if status in states.FINAL_STATUSES:
+        return CallbackOutcome(payment, CALLBACK_ALREADY_FINAL)
+
+    event = EVENTS_BY_CALLBACK_STATUS.get(callback.callback_status.upper())
+
+    if event is None or event not in states.TRANSITIONS[status]:
+        return CallbackOutcome(payment, CALLBACK_IGNORED)
+
+    if event is states.PaymentEvent.CONFIRMED:
+        complete(db, payment)
+    else:
+        refund(db, payment, callback.payload.get("reason"))
+
+    return CallbackOutcome(payment, CALLBACK_APPLIED)
+
+
+def payment_for_callback(db: Session, callback: BillerCallbackLog) -> Payment | None:
+    """The payment this callback is about, if it is one of ours.
+
+    The callback carries the biller's reference, which is only unique within a biller, so the
+    biller must match too.
+    """
+    if callback.payment_id is not None:
+        return db.get(Payment, callback.payment_id)
+
+    return db.scalars(
+        select(Payment)
+        .join(BillerService, BillerService.id == Payment.biller_service_id)
+        .where(
+            Payment.biller_reference == callback.biller_reference,
+            BillerService.biller_id == callback.biller_id,
+        )
+    ).one_or_none()
+
+
+def complete(db: Session, payment: Payment) -> None:
+    """The biller said yes: charge the hold, pay the biller and earn the fee (BR-16, US-10)."""
+    service = catalog.get_service(db, payment.biller_service_id)
+    fee_income = accounts.system_wallet(db, "FEE_INCOME")
+    biller = accounts.biller_wallet(db, service.biller_id)
+
+    accounts.capture(
+        db,
+        payment.wallet_id,
+        payment.total,
+        [
+            accounts.Movement(biller.id, "CHARGE", available_delta=payment.amount),
+            accounts.Movement(fee_income.id, "FEE", available_delta=payment.service_fee),
+        ],
+        actor=SYSTEM,
+        payment_id=payment.id,
+        correlation_id=payment.correlation_id,
+    )
+
+    transition(db, payment, states.PaymentEvent.CONFIRMED)
+
+
+def refund(db: Session, payment: Payment, reason: str | None = None) -> None:
+    """The biller said no: fail the payment and put the hold back (US-13, BR-16)."""
+    transition(db, payment, states.PaymentEvent.REFUSED)
+
+    # After transition(): its refresh would drop a value set before the lock.
+    payment.failure_reason = reason
+    db.flush()
+
+    accounts.release(
+        db,
+        payment.wallet_id,
+        payment.total,
+        actor=SYSTEM,
+        payment_id=payment.id,
+        correlation_id=payment.correlation_id,
+    )
+
+    transition(db, payment, states.PaymentEvent.HOLD_RELEASED)
+
+
+# Sending the payment to the biller (FR-9, US-10). The adapter call is integrations/'; what is
+# payments' here is the state, the money and the reference a callback will match on.
+
+BillerDelivery = Callable[[Session, Biller, PayRequest], BillerResult]
+
+SENDABLE = states.PaymentStatus.FUNDS_HELD
+
+
+def send_to_biller(
+    db: Session,
+    biller: Biller,
+    request: PayRequest,
+    *,
+    payment_id: UUID | None = None,
+) -> BillerResult:
+    """Hand the payment to the biller's adapter.
+
+    The seam is `integrations.service.pay`, which takes the same arguments and also writes the
+    `BillerCallLog`. Until it exists, payments builds the adapter from the registry, exactly as
+    `ask_biller` does: one function, one call site, and no integration table written here.
+    """
+    adapter = build_adapter(biller.adapter_key, biller.config, biller.timeout_seconds)
+
+    return adapter.pay(request)
+
+
+def send(
+    db: Session,
+    payment: Payment,
+    *,
+    deliver: BillerDelivery = send_to_biller,
+) -> Payment:
+    """Send a payment whose funds are held, then settle it by what the biller answered (US-10).
+
+    Accepted: the hold is charged and the payment completes. Refused: the hold goes back and the
+    payment ends REFUNDED. A timeout or a broken call leaves it UNKNOWN with the hold still
+    taken, because the biller may have received the request (BR-9, BR-17); a late callback or
+    reconciliation settles it later. A `BillerPending` stays SENT_TO_BILLER until its callback
+    arrives.
+    """
+    status = states.PaymentStatus(payment.status)
+
+    if status is not SENDABLE:
+        raise Conflict(
+            "This payment is not holding funds, so it cannot be sent.",
+            code="PAYMENT_NOT_SENDABLE",
+            details={"status": status.value},
+        )
+
+    service = catalog.get_service(db, payment.biller_service_id)
+    biller = catalog.get_biller(db, service.biller_id)
+    request = PayRequest(
+        reference=payment.reference,
+        amount=payment.amount,
+        input_fields=payment.input_fields,
+    )
+
+    transition(db, payment, states.PaymentEvent.SENT_TO_BILLER)
+
+    # transition() re-reads the row, so the attempt is counted afterwards.
+    payment.attempt_count += 1
+    db.flush()
+
+    return apply_answer(db, payment, deliver(db, biller, request, payment_id=payment.id))
+
+
+def apply_answer(db: Session, payment: Payment, result: BillerResult) -> Payment:
+    """Move the payment to the state the biller's answer implies."""
+    if isinstance(result, BillerAccepted):
+        payment.biller_reference = result.biller_reference or payment.biller_reference
+        db.flush()
+        complete(db, payment)
+    elif isinstance(result, BillerRefused):
+        refund(db, payment, result.reason)
+    elif isinstance(result, BillerPending):
+        payment.biller_reference = result.biller_reference or payment.biller_reference
+        db.flush()
+    else:
+        # BillerTimedOut, BillerError, or an answer we do not understand: we do not know whether
+        # the biller took the money, so the payment waits in UNKNOWN (BR-9).
+        transition(db, payment, states.PaymentEvent.TIMED_OUT)
+
+    return payment
