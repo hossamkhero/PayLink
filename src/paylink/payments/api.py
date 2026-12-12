@@ -1,4 +1,4 @@
-"""Endpoints: reading a payment and its state history (US-21, FR-20)."""
+"""Endpoints: starting a bill inquiry, then reading and paying it (US-09, US-10, US-21)."""
 
 from datetime import datetime
 from decimal import Decimal
