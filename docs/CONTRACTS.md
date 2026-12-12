@@ -31,7 +31,7 @@ owner's yes before code depends on them.
 | `fees.service` | `commission(db, agent, service_fee) -> Commission` | Amira, **ready** | BR-7, 40% of the fee to the agent's wallet |
 | `integrations` | `build_adapter(adapter_key, config, timeout_seconds)` | Youssef | One adapter per biller |
 | `notifications.service` | `queue_payment_result(db, payment, status) -> Sequence[Notification]` | Hossam | SMS and push on COMPLETED and FAILED |
-| `accounts.service` | `hold`, `release`, `capture` | existing | The money side of steps 5 and 7 |
+| `accounts.service` | `hold`, `release`, `capture`, `biller_wallet` | existing | The money side of steps 5 and 7; `biller_wallet` opens a biller's payable wallet on first use |
 
 `FeeQuote` should carry: `service_fee`, `total`, `fee_rule_id`, `promotion_id`, `snapshot` (everything
 the payment row needs, so fees can change without breaking old payments).
@@ -91,6 +91,32 @@ before and after, and the optional `reason` text the admin sent. An edit that ch
 | `history(db, payment_id)` | ready | Transitions, oldest first |
 | `inquiry_for(db, inquiry_id, holder_id)` | ready | Another customer's inquiry is `INQUIRY_NOT_FOUND` |
 | `inquire(...)` | proposed | Resolves catalog + fees + adapter inquiry |
+| `apply_callback(db, callback_log)` | FR-14, ready | Applies a callback the endpoint already logged and claimed. Returns `CallbackOutcome(payment, note)`; settles the money and the state, writes no log |
+| `complete(db, payment)` | FR-14, ready | Capture the hold into the biller's payable wallet and fee income, then `COMPLETED` |
+| `refund(db, payment, reason)` | FR-14, ready | `FAILED → REFUNDED`, the hold back to available, no fee (BR-16) |
+
+### Callback results, and who writes them
+
+`POST /callbacks/topupnet` (integrations) does three things in order:
+
+1. Find the payment and insert the `biller_callback_log` row with `processing_result = 'RECEIVED'`.
+2. Claim the dedupe key by setting `processing_result = 'APPLIED'` inside a savepoint. The partial
+   unique index on `(biller_id, dedupe_key)` makes exactly one caller win; an `IntegrityError` means
+   the callback is a duplicate, so the row becomes `IGNORED_DUPLICATE` and payments is not called.
+3. Call `payments.apply_callback` and write back its note:
+
+| Note | Meaning | Log value |
+|---|---|---|
+| `APPLIED` | The payment moved | `APPLIED` |
+| `IGNORED_UNKNOWN_REFERENCE` | No payment has that biller reference | `IGNORED_UNKNOWN_REFERENCE` |
+| `IGNORED_FINAL` | The payment is already `COMPLETED`, `REFUNDED` or `REJECTED` | `IGNORED_FINAL` |
+| `IGNORED_CALLBACK` | Status we do not map, or a transition the life cycle forbids | `IGNORED_CALLBACK` |
+
+Claiming before applying is what makes HC6 safe: two duplicates cannot both call `apply_callback`,
+and even if a second event id slips through, `apply_callback` sees a final payment and changes nothing.
+
+`accounts.biller_wallet(db, biller_id)` opens a biller's payable wallet the first time a payment
+completes, because adding a biller does not create one.
 
 HTTP shapes. The first two are implemented; the inquiry is what FR-8 adds, and the JSON is snake_case
 like the rest of the API:
