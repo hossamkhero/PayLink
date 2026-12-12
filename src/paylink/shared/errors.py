@@ -52,6 +52,20 @@ class Unprocessable(AppError):
     code = "UNPROCESSABLE"
 
 
+class BadGateway(AppError):
+    """A dependency answered badly; nothing was changed on our side."""
+
+    status = 502
+    code = "BAD_GATEWAY"
+
+
+class GatewayTimeout(AppError):
+    """A dependency did not answer in time; nothing was changed on our side."""
+
+    status = 504
+    code = "GATEWAY_TIMEOUT"
+
+
 def error_response(
     status: int, code: str, message: str, details: dict[str, Any] | None = None
 ) -> JSONResponse:

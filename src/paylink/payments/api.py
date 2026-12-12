@@ -1,4 +1,4 @@
-"""Endpoints: reading a payment and its state history (US-21, FR-20)."""
+"""Endpoints: starting a bill inquiry, then reading and paying it (US-09, US-10, US-21)."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -59,6 +59,25 @@ class SubmitRequest(BaseModel):
     inquiry_id: UUID
 
 
+class InquiryRequest(BaseModel):
+    """Start a bill inquiry: which service, and what the biller needs to find the bill."""
+
+    biller_service_id: UUID
+    input_fields: dict[str, str] = {}
+
+
+class InquiryView(BaseModel):
+    """The quote the customer confirms against, with the moment it goes stale (US-09)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    amount_due: Decimal
+    service_fee: Decimal
+    total: Decimal
+    expires_at: datetime
+
+
 def visible(payment: Payment, user: CurrentUser) -> Payment:
     """The payment if this caller may read it.
 
@@ -72,6 +91,18 @@ def visible(payment: Payment, user: CurrentUser) -> Payment:
         return payment
 
     raise NotFound("No payment has that reference.", code="PAYMENT_NOT_FOUND")
+
+
+@router.post("/inquiries", status_code=201)
+def start_inquiry(body: InquiryRequest, user: CurrentUserDep, db: DB) -> InquiryView:
+    """Ask the biller what is owed and freeze the fee and total (US-09, FR-8).
+
+    The body carries no amount: the biller's bill and the fee rule decide both, and the payment
+    later copies them, so nobody can name their own price (A-4).
+    """
+    inquiry = service.create_inquiry(db, user.id, body.biller_service_id, body.input_fields)
+
+    return InquiryView.model_validate(inquiry)
 
 
 @router.post("/payments", status_code=201)

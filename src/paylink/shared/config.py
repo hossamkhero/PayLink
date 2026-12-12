@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     biller_timeout_seconds: int = 10  # BR-9; a biller row may override it
     unknown_retry_minutes: tuple[int, ...] = (1, 5, 15)  # BR-10
     notification_max_retries: int = 3  # BR-11
+    inquiry_ttl_minutes: int = 10  # US-09: the preview is short-lived, the bill is re-quoted
 
 
 @lru_cache
