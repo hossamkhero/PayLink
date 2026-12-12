@@ -1,7 +1,8 @@
 """Use cases. This is the module's public interface: other modules call only this file."""
 
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
@@ -9,11 +10,29 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from paylink.accounts import service as accounts
+from paylink.catalog import service as catalog
+from paylink.catalog.models import Biller
+from paylink.fees import service as fees
 from paylink.fraud import service as fraud
+from paylink.integrations.base import (
+    BillerAccepted,
+    BillerError,
+    BillerRefused,
+    BillerResult,
+    BillerTimedOut,
+)
+from paylink.integrations.registry import build_adapter
 from paylink.payments import states
 from paylink.payments.models import IdempotencyRecord, Inquiry, Payment, PaymentStateHistory
 from paylink.shared.audit import Actor
-from paylink.shared.errors import Conflict, NotFound, Unprocessable
+from paylink.shared.config import get_settings
+from paylink.shared.errors import (
+    BadGateway,
+    Conflict,
+    GatewayTimeout,
+    NotFound,
+    Unprocessable,
+)
 
 
 def submit_payment(
@@ -134,6 +153,84 @@ def history(db: Session, payment_id: UUID) -> Sequence[PaymentStateHistory]:
         .where(PaymentStateHistory.payment_id == payment_id)
         .order_by(PaymentStateHistory.sequence)
     ).all()
+
+
+BillerInquiry = Callable[[Biller, dict[str, str]], BillerResult]
+
+
+def ask_biller(biller: Biller, input_fields: dict[str, str]) -> BillerResult:
+    """What the biller says is owed for these input fields.
+
+    This is the seam where `integrations.service.inquire` plugs in; that wrapper also writes the
+    `BillerCallLog`. Until it lands, payments builds the adapter from the registry itself: the
+    adapter is still the only code that knows the biller's protocol, and payments still writes no
+    integration table (STRUCTURE.md).
+    """
+    adapter = build_adapter(biller.adapter_key, biller.config, biller.timeout_seconds)
+
+    return adapter.inquire(input_fields)
+
+
+def create_inquiry(
+    db: Session,
+    account_holder_id: UUID,
+    biller_service_id: UUID,
+    input_fields: dict[str, str],
+    *,
+    ask: BillerInquiry = ask_biller,
+) -> Inquiry:
+    """Ask the biller what is owed, price it, and store the preview (US-09, FR-8).
+
+    The quote is frozen on the inquiry: the payment copies the amount, the fee and the rule, so a
+    rule change after the customer saw the total does not change what they pay.
+    """
+    service = catalog.get_payable_service(db, biller_service_id)
+    missing = [field for field in service.required_fields if not input_fields.get(field)]
+
+    if missing:
+        raise Unprocessable(
+            "This bill needs more details.",
+            code="REQUIRED_FIELD_MISSING",
+            details={"fields": missing},
+        )
+
+    biller = catalog.get_biller(db, service.biller_id)
+    amount_due = amount_owed(ask(biller, input_fields))
+    quote = fees.quote(db, service, amount_due)
+
+    inquiry = Inquiry(
+        account_holder_id=account_holder_id,
+        biller_service_id=service.id,
+        input_fields=input_fields,
+        amount_due=amount_due,
+        service_fee=quote.service_fee,
+        total=quote.total,
+        fee_rule_id=quote.fee_rule_id,
+        fee_snapshot=quote.snapshot,
+        expires_at=datetime.now(UTC) + timedelta(minutes=get_settings().inquiry_ttl_minutes),
+    )
+
+    db.add(inquiry)
+    db.flush()
+
+    return inquiry
+
+
+def amount_owed(result: BillerResult) -> Decimal:
+    """The amount the biller says is due, or the reason there is no inquiry to store."""
+    match result:
+        case BillerAccepted(amount_due=amount) if amount is not None:
+            return amount
+        case BillerRefused(reason=reason):
+            raise Unprocessable(reason, code="BILLER_REFUSED")
+        case BillerTimedOut():
+            raise GatewayTimeout(
+                "The biller did not answer. Try again in a moment.", code="BILLER_TIMEOUT"
+            )
+        case BillerError():
+            raise BadGateway("The biller is not answering right now.", code="BILLER_UNAVAILABLE")
+        case _:
+            raise BadGateway("The biller gave no usable answer.", code="BILLER_UNAVAILABLE")
 
 
 def inquiry_for(db: Session, inquiry_id: UUID, account_holder_id: UUID) -> Inquiry:
