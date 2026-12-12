@@ -93,6 +93,20 @@ before and after, and the optional `reason` text the admin sent. An edit that ch
 | `create_inquiry(db, holder_id, service_id, input_fields, *, ask=ask_biller)` | FR-8, ready | Validates the service's required fields, asks the biller, quotes the fee and stores the preview. `ask` is the seam for `integrations.service.inquire` |
 | `ask_biller(biller, input_fields)` | temporary | Builds the adapter from the registry and calls `inquire`. Replaced by `integrations.service.inquire`, which also writes `BillerCallLog` |
 
+### Why payments builds the adapter itself, for now
+
+This is the one place outside `integrations/` that calls `build_adapter`, and it is temporary, not a
+new contract. Two rules still hold:
+
+- **payments writes no integration table.** `ask_biller` returns the typed `BillerResult` and nothing
+  else; `biller_call_log` stays `integrations/`'s to write.
+- **it lives in one function, called from one place.** `create_inquiry` takes `ask` as a parameter,
+  so the swap to `integrations.service.inquire` is one line and the tests can keep passing a fake.
+
+`ask_biller` exists only because the wrapper that applies the timeout and writes the log is not
+written yet. When it lands, `ask_biller` delegates to it or disappears; it must not grow a second
+caller, a retry, or logging of its own.
+
 HTTP shapes. All three are implemented, and the JSON is snake_case like the rest of the API:
 
 ```json
