@@ -119,6 +119,18 @@ def test_a_promotion_can_set_a_reduced_fee_instead_of_zero(
     assert fee_for(db, water, "80.00") == Decimal("1.00")
 
 
+def test_a_promotion_never_makes_a_bill_cost_more(
+    db: Session, water: BillerService, make_promotion
+) -> None:
+    make_promotion(service=water, fee_override="5.00")
+
+    quote = fees.quote(db, water, Decimal("80.00"))
+
+    assert quote.service_fee == Decimal("2.50")
+    assert quote.promotion_id is None
+    assert quote.snapshot["promotion"] is None
+
+
 def test_a_promotion_for_one_biller_leaves_other_billers_alone(
     db: Session, water: BillerService, electricity: BillerService, make_promotion
 ) -> None:

@@ -49,7 +49,8 @@ copies it, so the rule that quoted the bill is the rule the payment records.
   `422 SERVICE_DISABLED`, and `404 SERVICE_NOT_FOUND` for an unknown id.
 - `fees.quote(db, service, amount, *, at=None)` takes the biller service row and the bill amount, and
   returns `FeeQuote(service_fee, total, fee_rule_id, promotion_id, snapshot)`. `at` is only for tests;
-  it defaults to now. A running promotion replaces the rule's fee (the cheapest one wins).
+  it defaults to now. A running promotion replaces the rule's fee (the cheapest one wins), but only
+  when it is lower: a promotion never raises a fee.
   Errors, all `422`: `INVALID_AMOUNT` (not above zero), `FEE_RULE_NOT_FOUND`, `FEE_TIER_NOT_FOUND`,
   `FEE_TYPE_UNKNOWN`.
 - `fees.commission(db, agent, service_fee)` returns `Commission(rate, amount)`: the agent's own

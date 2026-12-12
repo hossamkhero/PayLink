@@ -70,7 +70,10 @@ def quote(
     from_rule = calculate(db, rule, amount)
     promotion = repo.best_promotion(db, service, at or datetime.now(UTC))
 
-    # A running promotion replaces the rule's fee; without one, the rule's fee stands.
+    # A promotion only counts when its fee is below the rule's; one that would cost more is ignored.
+    if promotion is not None and money(promotion.fee_override) >= from_rule.fee:
+        promotion = None
+
     fee = from_rule.fee if promotion is None else money(promotion.fee_override)
 
     snapshot = {
