@@ -16,16 +16,19 @@ owner's yes before code depends on them.
 | `CurrentUserDep`, `require_role` | `shared/auth.py` | Roles: `CUSTOMER`, `AGENT`, `ADMIN`, `SUPPORT`, `RISK`, `FINANCE` |
 | `submit_payment(db, holder_id, key, create_payment)` | `payments/service.py` (FR-10 branch) | One payment per `(holder, key)`, safe under a race |
 | `check(db, payment)`, `lock_account(db, holder_id)` | `fraud/service.py` (FR-18 branch) | The refusal chain in `RULES.md`. Lock the account before inserting the payment, or the foreign-key locks deadlock |
+| `list_active`, `browse`, `get_biller`, `get_service`, `get_payable_service` | `catalog/service.py` | See "Catalog and fees, as built" below |
+| `quote(db, service, amount, *, at=None) -> FeeQuote`, `commission(db, agent, service_fee) -> Commission` | `fees/service.py` | See "Catalog and fees, as built" below |
 
 ## What payments needs from other modules
 
 | Callee | Proposed signature | Owner | Used for |
 |---|---|---|---|
-| `catalog.service` | `get_service(db, service_id) -> BillerService` | Amira | Required fields, category, biller |
-| `catalog.service` | `get_biller(db, biller_id) -> Biller` | Amira | `adapter_key`, `config`, `timeout_seconds`, `status` |
-| `catalog.service` | `list_active(db) -> Sequence[Biller]` | Amira | US-06 |
-| `fees.service` | `quote(db, service, amount) -> FeeQuote` | Amira | `amountDue`, `serviceFee`, `total`, `feeRuleId`, `promotionId`, `snapshot` |
-| `fees.service` | `commission(db, agent, service_fee) -> Commission` | Amira | BR-7, 40% of the fee to the agent's wallet |
+| `catalog.service` | `get_service(db, service_id) -> BillerService` | Amira, **ready** | Required fields, category, biller |
+| `catalog.service` | `get_biller(db, biller_id) -> Biller` | Amira, **ready** | `adapter_key`, `config`, `timeout_seconds`, `status` |
+| `catalog.service` | `list_active(db) -> Sequence[Biller]` | Amira, **ready** | US-06 |
+| `catalog.service` | `get_payable_service(db, service_id) -> BillerService` | Amira, **ready** | Starting a new inquiry or payment: refuses a disabled biller or service |
+| `fees.service` | `quote(db, service, amount) -> FeeQuote` | Amira, **ready** | `service_fee`, `total`, `fee_rule_id`, `promotion_id`, `snapshot` |
+| `fees.service` | `commission(db, agent, service_fee) -> Commission` | Amira, **ready** | BR-7, 40% of the fee to the agent's wallet |
 | `integrations` | `build_adapter(adapter_key, config, timeout_seconds)` | Youssef | One adapter per biller |
 | `notifications.service` | `queue_payment_result(db, payment, status) -> Sequence[Notification]` | Hossam | SMS and push on COMPLETED and FAILED |
 | `accounts.service` | `hold`, `release`, `capture` | existing | The money side of steps 5 and 7 |
@@ -37,6 +40,45 @@ FR-8 must store that `fee_rule_id` on the inquiry row (migration 0004 added the 
 copies it, so the rule that quoted the bill is the rule the payment records.
 
 `Commission` should carry: `rate`, `amount`.
+
+## Catalog and fees, as built
+
+- `get_biller` and `get_service` return a row in any status: a payment already in flight still needs its
+  biller's `adapter_key` and `config` after an admin disables it (US-07 AC2). `get_payable_service` is the
+  one to call when a **new** inquiry or payment starts. It raises `422 BILLER_DISABLED` or
+  `422 SERVICE_DISABLED`, and `404 SERVICE_NOT_FOUND` for an unknown id.
+- `fees.quote(db, service, amount, *, at=None)` takes the biller service row and the bill amount, and
+  returns `FeeQuote(service_fee, total, fee_rule_id, promotion_id, snapshot)`. `at` is only for tests;
+  it defaults to now. A running promotion replaces the rule's fee (the cheapest one wins), but only
+  when it is lower: a promotion never raises a fee.
+  Errors, all `422`: `INVALID_AMOUNT` (not above zero), `FEE_RULE_NOT_FOUND`, `FEE_RULE_INCOMPLETE`
+  (a FIXED rule with no `fixed_amount`, a PERCENTAGE rule with no `percentage`), `FEE_TIER_NOT_FOUND`,
+  `FEE_TYPE_UNKNOWN`.
+- `fees.commission(db, agent, service_fee)` returns `Commission(rate, amount)`: the agent's own
+  `commission_rate` if set, else `Settings.commission_rate` (40%), rounded half up. It says how much,
+  never whether: **payments calls it, and credits it, only when the payment reaches `COMPLETED`**
+  (US-18 AC2). Store `rate` and `amount` on the payment (`commission_rate`, `commission_amount`).
+- `FeeQuote.snapshot` is JSON-safe (strings and `null`) and goes straight into the inquiry's and the
+  payment's `fee_snapshot`.
+- Migration 0007 seeds ElectroCo (`electroco`, fixed 2.50), AquaCo (`aquaco`, fixed 2.50) and TopUpNet
+  (`topupnet`, 1.5% with a 1.00 minimum), each with one service and its fee rule. Their `config` is
+  empty: whoever builds an adapter fills in what it reads, through `PATCH /admin/billers/{id}`.
+  Internet (tiered, BR-5) has no biller yet.
+
+HTTP (snake_case, like the rest of the API):
+
+| Endpoint | Who | What |
+|---|---|---|
+| `GET /billers` | any login | Active billers with their active services and `required_fields` (US-06) |
+| `GET /admin/billers` | `ADMIN` | Every biller and service, with `adapter_key`, `config`, `timeout_seconds`, `status` |
+| `POST /admin/billers` | `ADMIN` | Add a biller, `201` (US-07) |
+| `PATCH /admin/billers/{id}` | `ADMIN` | Edit or disable (`"status": "DISABLED"`); the code never changes |
+| `POST /admin/billers/{id}/services` | `ADMIN` | Add a service, `201` |
+| `PATCH /admin/services/{id}` | `ADMIN` | Edit or disable a service |
+
+Every admin change writes an `ADMIN` audit row (`BILLER_CREATED`, `BILLER_UPDATED`, `BILLER_DISABLED`,
+`BILLER_ENABLED`, and the `SERVICE_` versions) with `reason_code = ADMIN_CATALOG_CHANGE`, the fields
+before and after, and the optional `reason` text the admin sent. An edit that changes nothing writes none.
 
 ## What payments exposes
 
