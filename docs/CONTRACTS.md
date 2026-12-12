@@ -85,7 +85,9 @@ before and after, and the optional `reason` text the admin sent. An edit that ch
 | Function | Status | Notes |
 |---|---|---|
 | `submit_payment(db, holder_id, key, create_payment)` | FR-10, ready | The caller builds the payment; this claims the key |
-| `pay(db, inquiry, key, actor)` | FR-10/FR-18, ready | Builds from the inquiry, runs the fraud chain, holds the total on success (`FUNDS_HELD`). A refusal returns a `REJECTED` payment with `rejection_reason`, not an HTTP error. An inquiry is paid once (`INQUIRY_ALREADY_PAID`); rejected attempts do not count. The adapter call is FR-9, still missing |
+| `pay(db, inquiry, key, actor)` | FR-10/FR-18, ready | Builds from the inquiry, runs the fraud chain, holds the total on success (`FUNDS_HELD`). A refusal returns a `REJECTED` payment with `rejection_reason`, not an HTTP error. An inquiry is paid once (`INQUIRY_ALREADY_PAID`); rejected attempts do not count. It stops at `FUNDS_HELD`; `send` calls the biller |
+| `send(db, payment, *, deliver=send_to_biller)` | FR-9, ready | Only for `FUNDS_HELD` (else `409 PAYMENT_NOT_SENDABLE`). Moves to `SENT_TO_BILLER`, counts the attempt, sends the amount owed, then settles by the answer |
+| `send_to_biller(db, biller, request, *, payment_id)` | temporary | Builds the adapter from the registry and calls `pay`. Replaced by `integrations.service.pay`, which also writes `BillerCallLog` |
 | `transition(db, payment, event)` | FR-11, ready | Locks the payment row, writes `payment_state_history` |
 | `by_reference(db, reference)` | ready | US-21, raises `PAYMENT_NOT_FOUND` |
 | `history(db, payment_id)` | ready | Transitions, oldest first |
@@ -94,6 +96,24 @@ before and after, and the optional `reason` text the admin sent. An edit that ch
 | `apply_callback(db, callback_log)` | FR-14, ready | Applies a callback the endpoint already logged and claimed. Returns `CallbackOutcome(payment, note)`; settles the money and the state, writes no log |
 | `complete(db, payment)` | FR-14, ready | Capture the hold into the biller's payable wallet and fee income, then `COMPLETED` |
 | `refund(db, payment, reason)` | FR-14, ready | `FAILED → REFUNDED`, the hold back to available, no fee (BR-16) |
+
+### What the biller's answer does to a payment
+
+| Answer | State | Money |
+|---|---|---|
+| `BillerAccepted` | `COMPLETED` (via `complete`) | hold charged: amount to the biller's payable wallet, fee to fee income |
+| `BillerRefused` | `FAILED → REFUNDED` (via `refund`) | hold released, no fee, `failure_reason` is the biller's customer-safe reason |
+| `BillerPending` | stays `SENT_TO_BILLER` | hold kept; the callback settles it |
+| `BillerTimedOut` / `BillerError` | `UNKNOWN` | hold kept, never refunded directly (BR-9, BR-17) |
+
+A broken call is treated as a timeout on purpose: the request may have reached the biller, so the
+safe answer is "we do not know", not a refund. `send` requires `FUNDS_HELD`, so a retry of a
+payment already at the biller is a `409`, not a second charge.
+
+`POST /payments` still answers at `FUNDS_HELD` and does not call `send` yet: no biller in the
+catalog has an adapter, so every confirmation would fail with `UnknownAdapter`. The endpoint
+calls `send` on the same line that would call `integrations.service.pay`, and the FR-10/HC1
+tests move from "one HOLD" to "one HOLD and one CAPTURE" at the same time.
 
 ### Callback results, and who writes them
 
