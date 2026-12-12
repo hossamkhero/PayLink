@@ -90,10 +90,10 @@ before and after, and the optional `reason` text the admin sent. An edit that ch
 | `by_reference(db, reference)` | ready | US-21, raises `PAYMENT_NOT_FOUND` |
 | `history(db, payment_id)` | ready | Transitions, oldest first |
 | `inquiry_for(db, inquiry_id, holder_id)` | ready | Another customer's inquiry is `INQUIRY_NOT_FOUND` |
-| `inquire(...)` | proposed | Resolves catalog + fees + adapter inquiry |
+| `create_inquiry(db, holder_id, service_id, input_fields, *, ask=ask_biller)` | FR-8, ready | Validates the service's required fields, asks the biller, quotes the fee and stores the preview. `ask` is the seam for `integrations.service.inquire` |
+| `ask_biller(biller, input_fields)` | temporary | Builds the adapter from the registry and calls `inquire`. Replaced by `integrations.service.inquire`, which also writes `BillerCallLog` |
 
-HTTP shapes. The first two are implemented; the inquiry is what FR-8 adds, and the JSON is snake_case
-like the rest of the API:
+HTTP shapes. All three are implemented, and the JSON is snake_case like the rest of the API:
 
 ```json
 POST /inquiries
@@ -126,6 +126,13 @@ Idempotency-Key: one-tap-123
 A duplicate with the same key returns the same `id` and the payment's current `status`, not a new
 payment and not a second hold (US-11). No amount ever comes from the client: the inquiry already
 froze it.
+
+The inquiry itself is `4xx`/`5xx` only, because there is no payment to record: a disabled biller or
+service is `422 BILLER_DISABLED` / `422 SERVICE_DISABLED`, a missing required field is
+`422 REQUIRED_FIELD_MISSING` with `details.fields`, a bill the biller refuses is `422 BILLER_REFUSED`
+with the customer-safe reason as the message, a slow biller is `504 BILLER_TIMEOUT`, and a broken call
+is `502 BILLER_UNAVAILABLE`. None of them stores an inquiry. The quote lasts
+`Settings.inquiry_ttl_minutes` (10), and `pay()` refuses a stale one with `422 INQUIRY_EXPIRED`.
 
 An inquiry is paid once. A new key for an inquiry that already has an accepted payment is
 `409 INQUIRY_ALREADY_PAID` (two tabs, or a new key per tap); paying the same bill again takes a new
