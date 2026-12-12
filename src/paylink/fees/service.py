@@ -108,11 +108,17 @@ def commission(db: Session, agent: AccountHolder, service_fee: Money) -> Commiss
 
 def fixed_fee(db: Session, rule: FeeRule, amount: Money) -> RuleFee:
     """BR-3: the same fee whatever the amount."""
+    if rule.fixed_amount is None:
+        raise incomplete(rule, "fixed_amount")
+
     return RuleFee(money(rule.fixed_amount), {"fixed_amount": str(rule.fixed_amount)})
 
 
 def percentage_fee(db: Session, rule: FeeRule, amount: Money) -> RuleFee:
     """BR-4, BR-13: a share of the amount, rounded half up, but never below the minimum."""
+    if rule.percentage is None:
+        raise incomplete(rule, "percentage")
+
     fee = max(money(rule.min_fee or ZERO), percent_of(amount, rule.percentage))
 
     details = {
@@ -137,6 +143,13 @@ def tiered_fee(db: Session, rule: FeeRule, amount: Money) -> RuleFee:
     }
 
     return RuleFee(money(tier.fee), {"tier": band})
+
+
+def incomplete(rule: FeeRule, field: str) -> Unprocessable:
+    """A rule whose type needs a value the admin never set: a setup error, not a server crash."""
+    return Unprocessable(
+        f"The {rule.fee_type} fee rule has no {field}.", code="FEE_RULE_INCOMPLETE"
+    )
 
 
 def tier_for(tiers: Sequence[FeeTier], amount: Money) -> FeeTier | None:

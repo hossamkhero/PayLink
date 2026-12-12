@@ -294,6 +294,22 @@ def test_a_fee_type_nobody_implemented_cannot_be_quoted(
     assert error.value.code == "FEE_TYPE_UNKNOWN"
 
 
+@pytest.mark.parametrize(
+    ("category", "fee_type"),
+    [("ELECTRICITY", "FIXED"), ("MOBILE", "PERCENTAGE")],
+    ids=["fixed without an amount", "percentage without a rate"],
+)
+def test_a_rule_missing_what_its_type_needs_cannot_be_quoted(
+    db: Session, make_service: Callable[..., BillerService], category: str, fee_type: str
+) -> None:
+    service = make_service(category, fee_type)
+
+    with pytest.raises(Unprocessable) as error:
+        fees.quote(db, service, Decimal("100.00"))
+
+    assert error.value.code == "FEE_RULE_INCOMPLETE"
+
+
 def test_an_amount_no_tier_covers_cannot_be_quoted(db: Session, internet: BillerService) -> None:
     rule = db.scalars(select(FeeRule).where(FeeRule.biller_service_id == internet.id)).one()
 
