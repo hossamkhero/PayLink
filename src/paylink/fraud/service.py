@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from paylink.accounts.models import AccountBlock, AccountHolder, LimitPolicy
 from paylink.payments.models import Payment
 from paylink.payments.states import PaymentStatus
+from paylink.shared.audit import SYSTEM, record_admin
 from paylink.shared.config import get_settings
 
 Rule = Callable[[Session, Payment], str | None]
@@ -87,15 +88,30 @@ def velocity(db: Session, payment: Payment) -> str | None:
 
     now = datetime.now(UTC)
 
-    db.add(
-        AccountBlock(
-            account_holder_id=payment.account_holder_id,
-            reason_code="VELOCITY",
-            blocked_from=now,
-            blocked_until=now + timedelta(minutes=settings.velocity_block_minutes),
-        )
+    block = AccountBlock(
+        account_holder_id=payment.account_holder_id,
+        reason_code="VELOCITY",
+        blocked_from=now,
+        blocked_until=now + timedelta(minutes=settings.velocity_block_minutes),
     )
+
+    db.add(block)
     db.flush()
+
+    record_admin(
+        db,
+        SYSTEM,
+        action="BLOCK_ACCOUNT",
+        reason_code="VELOCITY",
+        entity_type="account_holder",
+        entity_id=payment.account_holder_id,
+        after={
+            "blocked_from": block.blocked_from,
+            "blocked_until": block.blocked_until,
+            "reason_code": block.reason_code,
+        },
+        details={"payment_id": str(payment.id), "payments_in_window": count},
+    )
 
     return "VELOCITY_BLOCKED"
 
