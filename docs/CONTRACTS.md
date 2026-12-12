@@ -27,7 +27,7 @@ owner's yes before code depends on them.
 | `catalog.service` | `get_biller(db, biller_id) -> Biller` | Amira, **ready** | `adapter_key`, `config`, `timeout_seconds`, `status` |
 | `catalog.service` | `list_active(db) -> Sequence[Biller]` | Amira, **ready** | US-06 |
 | `catalog.service` | `get_payable_service(db, service_id) -> BillerService` | Amira, **ready** | Starting a new inquiry or payment: refuses a disabled biller or service |
-| `fees.service` | `quote(db, service, amount) -> FeeQuote` | Amira, **ready** | `amountDue`, `serviceFee`, `total`, `feeRuleId`, `promotionId`, `snapshot` |
+| `fees.service` | `quote(db, service, amount) -> FeeQuote` | Amira, **ready** | `service_fee`, `total`, `fee_rule_id`, `promotion_id`, `snapshot` |
 | `fees.service` | `commission(db, agent, service_fee) -> Commission` | Amira, **ready** | BR-7, 40% of the fee to the agent's wallet |
 | `integrations` | `build_adapter(adapter_key, config, timeout_seconds)` | Youssef | One adapter per biller |
 | `notifications.service` | `queue_payment_result(db, payment, status) -> Sequence[Notification]` | Hossam | SMS and push on COMPLETED and FAILED |
