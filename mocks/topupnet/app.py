@@ -38,7 +38,9 @@ async def send_callback(body: dict, topup_id: str):
         "biller_reference": topup_id,
         "eventId": f"EV-{topup_id}",
     }
-    callback_url = body.get("callback_url") or os.getenv("PAYLINK_CALLBACK_URL", "http://app:8080/callbacks/topupnet")
+    callback_url = body.get("callback_url") or os.getenv(
+        "PAYLINK_CALLBACK_URL", "http://app:8080/callbacks/topupnet"
+    )
     for _ in range(2 if os.getenv("TOPUPNET_DUPLICATE_CALLBACK", "true").lower() == "true" else 1):
         try:
             async with httpx.AsyncClient(timeout=5) as client:

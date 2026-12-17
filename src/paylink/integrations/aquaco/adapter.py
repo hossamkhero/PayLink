@@ -73,9 +73,7 @@ class AquaCoAdapter(BillerAdapter):
                 message="AquaCo omitted AmountDue.",
             )
         return BillerAccepted(
-            biller_reference=root.findtext(
-                ".//BillRef", input_fields.get("accountNumber", "")
-            ),
+            biller_reference=root.findtext(".//BillRef", input_fields.get("accountNumber", "")),
             amount_due=money(amount),
         )
 
@@ -97,9 +95,7 @@ class AquaCoAdapter(BillerAdapter):
             return BillerRefused(raw_code=fault.code, reason=fault.message)
         except AquaCoTransportError as error:
             return BillerError(raw_code="AQUACO_UNAVAILABLE", message=str(error))
-        return BillerAccepted(
-            biller_reference=root.findtext(".//ReceiptNo", request.reference)
-        )
+        return BillerAccepted(biller_reference=root.findtext(".//ReceiptNo", request.reference))
 
     def check_status(
         self, reference: str
@@ -114,9 +110,7 @@ class AquaCoAdapter(BillerAdapter):
             return BillerError(raw_code="AQUACO_UNAVAILABLE", message=str(error))
         status = root.findtext(".//PaymentStatus", "pending").lower()
         if status == "paid":
-            return BillerAccepted(
-                biller_reference=root.findtext(".//ReceiptNo", reference)
-            )
+            return BillerAccepted(biller_reference=root.findtext(".//ReceiptNo", reference))
         if status == "failed":
             return BillerRefused(
                 raw_code="PAYMENT_FAILED",

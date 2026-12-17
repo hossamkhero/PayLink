@@ -73,9 +73,7 @@ class ElectroCoAdapter(BillerAdapter):
             )
         return BillerAccepted(
             biller_reference=str(data.get("bill_reference", meter_id)),
-            amount_due=money(
-                Decimal(str(data["amount_piasters"])) / Decimal("100")
-            ),
+            amount_due=money(Decimal(str(data["amount_piasters"])) / Decimal("100")),
         )
 
     def pay(
@@ -106,18 +104,14 @@ class ElectroCoAdapter(BillerAdapter):
         self, reference: str
     ) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
         try:
-            data = self._request(
-                "GET", f"/v2/payments/{quote(reference, safe='')}"
-            )
+            data = self._request("GET", f"/v2/payments/{quote(reference, safe='')}")
         except _TimedOut:
             return BillerTimedOut(raw_code="TIMEOUT")
         except _BillerFailure as error:
             return BillerError(raw_code="ELECTROCO_UNAVAILABLE", message=str(error))
 
         if data.get("status") == "paid":
-            return BillerAccepted(
-                biller_reference=str(data.get("transaction_id", reference))
-            )
+            return BillerAccepted(biller_reference=str(data.get("transaction_id", reference)))
         if data.get("status") == "failed":
             return BillerRefused(
                 raw_code=str(data.get("error_code", "PAYMENT_FAILED")),

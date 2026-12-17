@@ -27,9 +27,7 @@ def test_electroco_v2_converts_egp_to_piasters_and_uses_signed_v2_payload(monkey
         return FakeResponse({"status": "paid", "transaction_id": "EC-1"})
 
     monkeypatch.setattr("paylink.integrations.electroco.adapter.httpx.request", request)
-    adapter = ElectroCoAdapter(
-        {"base_url": "http://electro.test", "signing_secret": "secret"}, 10
-    )
+    adapter = ElectroCoAdapter({"base_url": "http://electro.test", "signing_secret": "secret"}, 10)
     result = adapter.pay(
         PayRequest(
             reference="PL-1",
@@ -88,9 +86,7 @@ def test_aquaco_builds_soap_xml_and_maps_amount(monkeypatch):
 def test_topupnet_acceptance_is_pending_until_callback(monkeypatch):
     monkeypatch.setattr(
         "paylink.integrations.topupnet.adapter.httpx.post",
-        lambda *args, **kwargs: FakeResponse(
-            {"status": "accepted", "topup_id": "TN-1"}
-        ),
+        lambda *args, **kwargs: FakeResponse({"status": "accepted", "topup_id": "TN-1"}),
     )
     adapter = TopUpNetAdapter({}, 10)
     request = PayRequest(
