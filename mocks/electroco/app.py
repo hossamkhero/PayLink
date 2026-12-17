@@ -2,7 +2,6 @@
 
 import hashlib
 import hmac
-import json
 import os
 import time
 
@@ -41,7 +40,11 @@ async def pay(request: Request, x_electroco_signature: str = Header()):
     if os.getenv("ELECTROCO_MODE") == "delay":
         time.sleep(float(os.getenv("ELECTROCO_DELAY_SECONDS", "12")))
     if os.getenv("ELECTROCO_MODE") == "refuse":
-        return {"status": "failed", "error_code": "BILL_ALREADY_PAID", "message": "Bill already paid."}
+        return {
+            "status": "failed",
+            "error_code": "BILL_ALREADY_PAID",
+            "message": "Bill already paid.",
+        }
     reference = body["reference_id"]
     payments[reference] = {"status": "paid", "transaction_id": f"EC-TX-{reference}"}
     return payments[reference]

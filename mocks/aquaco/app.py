@@ -1,14 +1,18 @@
 """Mock AquaCo SOAP-style XML service with a 2-4 second response and business faults."""
+
 import os
 import time
-from fastapi import FastAPI, Request, Response
 from xml.etree import ElementTree as ET
 
+from fastapi import FastAPI, Request, Response
+
 app = FastAPI(title="Mock AquaCo")
+
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
 
 @app.post("/soap")
 async def soap(request: Request):

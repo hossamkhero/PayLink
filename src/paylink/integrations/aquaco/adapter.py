@@ -6,7 +6,12 @@ from xml.etree import ElementTree as ET
 import httpx
 
 from paylink.integrations.base import (
-    BillerAccepted, BillerAdapter, BillerError, BillerRefused, BillerTimedOut, PayRequest,
+    BillerAccepted,
+    BillerAdapter,
+    BillerError,
+    BillerRefused,
+    BillerTimedOut,
+    PayRequest,
 )
 from paylink.integrations.registry import register
 from paylink.shared.money import money
@@ -28,7 +33,9 @@ class AquaCoAdapter(BillerAdapter):
 
         try:
             response = httpx.post(
-                self.url, content=payload, headers={"Content-Type": "text/xml; charset=utf-8"},
+                self.url,
+                content=payload,
+                headers={"Content-Type": "text/xml; charset=utf-8"},
                 timeout=self.timeout_seconds,
             )
             response.raise_for_status()
@@ -45,9 +52,14 @@ class AquaCoAdapter(BillerAdapter):
         except (httpx.HTTPError, ET.ParseError) as error:
             raise AquaCoTransportError(str(error)) from error
 
-    def inquire(self, input_fields: dict[str, str]) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
+    def inquire(
+        self, input_fields: dict[str, str]
+    ) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
         try:
-            root = self._call("GetWaterBill", {"AccountNo": input_fields.get("accountNumber", "")})
+            root = self._call(
+                "GetWaterBill",
+                {"AccountNo": input_fields.get("accountNumber", "")},
+            )
         except AquaCoTimeout:
             return BillerTimedOut(raw_code="TIMEOUT")
         except AquaCoFault as fault:
@@ -56,28 +68,42 @@ class AquaCoAdapter(BillerAdapter):
             return BillerError(raw_code="AQUACO_UNAVAILABLE", message=str(error))
         amount = root.findtext(".//AmountDue")
         if amount is None:
-            return BillerError(raw_code="INVALID_RESPONSE", message="AquaCo omitted AmountDue.")
+            return BillerError(
+                raw_code="INVALID_RESPONSE",
+                message="AquaCo omitted AmountDue.",
+            )
         return BillerAccepted(
-            biller_reference=root.findtext(".//BillRef", input_fields.get("accountNumber", "")),
+            biller_reference=root.findtext(
+                ".//BillRef", input_fields.get("accountNumber", "")
+            ),
             amount_due=money(amount),
         )
 
-    def pay(self, request: PayRequest) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
+    def pay(
+        self, request: PayRequest
+    ) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
         try:
-            root = self._call("PayWaterBill", {
-                "AccountNo": request.input_fields.get("accountNumber", ""),
-                "BillRef": request.reference,
-                "PaymentAmount": str(request.amount),
-            })
+            root = self._call(
+                "PayWaterBill",
+                {
+                    "AccountNo": request.input_fields.get("accountNumber", ""),
+                    "BillRef": request.reference,
+                    "PaymentAmount": str(request.amount),
+                },
+            )
         except AquaCoTimeout:
             return BillerTimedOut(raw_code="TIMEOUT")
         except AquaCoFault as fault:
             return BillerRefused(raw_code=fault.code, reason=fault.message)
         except AquaCoTransportError as error:
             return BillerError(raw_code="AQUACO_UNAVAILABLE", message=str(error))
-        return BillerAccepted(biller_reference=root.findtext(".//ReceiptNo", request.reference))
+        return BillerAccepted(
+            biller_reference=root.findtext(".//ReceiptNo", request.reference)
+        )
 
-    def check_status(self, reference: str) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
+    def check_status(
+        self, reference: str
+    ) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
         try:
             root = self._call("GetPaymentStatus", {"PayLinkRef": reference})
         except AquaCoTimeout:
@@ -88,9 +114,14 @@ class AquaCoAdapter(BillerAdapter):
             return BillerError(raw_code="AQUACO_UNAVAILABLE", message=str(error))
         status = root.findtext(".//PaymentStatus", "pending").lower()
         if status == "paid":
-            return BillerAccepted(biller_reference=root.findtext(".//ReceiptNo", reference))
+            return BillerAccepted(
+                biller_reference=root.findtext(".//ReceiptNo", reference)
+            )
         if status == "failed":
-            return BillerRefused(raw_code="PAYMENT_FAILED", reason="AquaCo reports payment failure.")
+            return BillerRefused(
+                raw_code="PAYMENT_FAILED",
+                reason="AquaCo reports payment failure.",
+            )
         return BillerTimedOut(raw_code="PENDING")
 
 

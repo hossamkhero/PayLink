@@ -42,7 +42,10 @@ class ElectroCoAdapter(BillerAdapter):
 
         try:
             response = httpx.request(
-                method, f"{self.base_url}{path}", content=body, headers=headers,
+                method,
+                f"{self.base_url}{path}",
+                content=body,
+                headers=headers,
                 timeout=self.timeout_seconds,
             )
             response.raise_for_status()
@@ -52,7 +55,9 @@ class ElectroCoAdapter(BillerAdapter):
         except (httpx.HTTPError, ValueError) as error:
             raise _BillerFailure(str(error)) from error
 
-    def inquire(self, input_fields: dict[str, str]) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
+    def inquire(
+        self, input_fields: dict[str, str]
+    ) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
         meter_id = quote(input_fields.get("meterNumber", ""), safe="")
         try:
             data = self._request("GET", f"/v2/bills/{meter_id}")
@@ -62,13 +67,20 @@ class ElectroCoAdapter(BillerAdapter):
             return BillerError(raw_code="ELECTROCO_UNAVAILABLE", message=str(error))
 
         if data.get("status") != "found":
-            return BillerRefused(raw_code=str(data.get("error_code", "BILL_NOT_FOUND")), reason="Bill not found.")
+            return BillerRefused(
+                raw_code=str(data.get("error_code", "BILL_NOT_FOUND")),
+                reason="Bill not found.",
+            )
         return BillerAccepted(
             biller_reference=str(data.get("bill_reference", meter_id)),
-            amount_due=money(Decimal(str(data["amount_piasters"])) / Decimal("100")),
+            amount_due=money(
+                Decimal(str(data["amount_piasters"])) / Decimal("100")
+            ),
         )
 
-    def pay(self, request: PayRequest) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
+    def pay(
+        self, request: PayRequest
+    ) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
         payload = {
             "reference_id": request.reference,
             "meter_id": request.input_fields.get("meterNumber", ""),
@@ -82,24 +94,35 @@ class ElectroCoAdapter(BillerAdapter):
             return BillerError(raw_code="ELECTROCO_UNAVAILABLE", message=str(error))
 
         if data.get("status") == "paid":
-            return BillerAccepted(biller_reference=str(data.get("transaction_id", request.reference)))
+            return BillerAccepted(
+                biller_reference=str(data.get("transaction_id", request.reference))
+            )
         return BillerRefused(
             raw_code=str(data.get("error_code", "PAYMENT_REFUSED")),
             reason=str(data.get("message", "ElectroCo refused the payment.")),
         )
 
-    def check_status(self, reference: str) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
+    def check_status(
+        self, reference: str
+    ) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
         try:
-            data = self._request("GET", f"/v2/payments/{quote(reference, safe='')}")
+            data = self._request(
+                "GET", f"/v2/payments/{quote(reference, safe='')}"
+            )
         except _TimedOut:
             return BillerTimedOut(raw_code="TIMEOUT")
         except _BillerFailure as error:
             return BillerError(raw_code="ELECTROCO_UNAVAILABLE", message=str(error))
 
         if data.get("status") == "paid":
-            return BillerAccepted(biller_reference=str(data.get("transaction_id", reference)))
+            return BillerAccepted(
+                biller_reference=str(data.get("transaction_id", reference))
+            )
         if data.get("status") == "failed":
-            return BillerRefused(raw_code=str(data.get("error_code", "PAYMENT_FAILED")), reason="Payment failed.")
+            return BillerRefused(
+                raw_code=str(data.get("error_code", "PAYMENT_FAILED")),
+                reason="Payment failed.",
+            )
         return BillerTimedOut(raw_code="PENDING")
 
 

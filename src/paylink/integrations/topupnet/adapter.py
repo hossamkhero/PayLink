@@ -6,7 +6,13 @@ from urllib.parse import quote
 import httpx
 
 from paylink.integrations.base import (
-    BillerAccepted, BillerAdapter, BillerError, BillerPending, BillerRefused, BillerTimedOut, PayRequest,
+    BillerAccepted,
+    BillerAdapter,
+    BillerError,
+    BillerPending,
+    BillerRefused,
+    BillerTimedOut,
+    PayRequest,
 )
 from paylink.integrations.registry import register
 from paylink.shared.money import money
@@ -21,7 +27,9 @@ class TopUpNetAdapter(BillerAdapter):
     def _post(self, path: str, payload: dict) -> dict:
         try:
             response = httpx.post(
-                f"{self.base_url}{path}", json=payload, timeout=self.timeout_seconds,
+                f"{self.base_url}{path}",
+                json=payload,
+                timeout=self.timeout_seconds,
             )
             response.raise_for_status()
             return response.json()
@@ -30,22 +38,32 @@ class TopUpNetAdapter(BillerAdapter):
         except (httpx.HTTPError, ValueError) as error:
             raise TopUpTransportError(str(error)) from error
 
-    def inquire(self, input_fields: dict[str, str]) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
+    def inquire(
+        self, input_fields: dict[str, str]
+    ) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
         # TopUpNet prices are supplied by the mobile operator's tariff endpoint.
         try:
-            data = self._post("/v1/inquiries", {"phone_number": input_fields.get("phoneNumber", "")})
+            data = self._post(
+                "/v1/inquiries",
+                {"phone_number": input_fields.get("phoneNumber", "")},
+            )
         except TopUpTimeout:
             return BillerTimedOut(raw_code="TIMEOUT")
         except TopUpTransportError as error:
             return BillerError(raw_code="TOPUPNET_UNAVAILABLE", message=str(error))
         if data.get("status") != "found":
-            return BillerRefused(raw_code=str(data.get("error_code", "INVALID_NUMBER")), reason="Invalid mobile number.")
+            return BillerRefused(
+                raw_code=str(data.get("error_code", "INVALID_NUMBER")),
+                reason="Invalid mobile number.",
+            )
         return BillerAccepted(
             biller_reference=str(data.get("inquiry_id", input_fields.get("phoneNumber", ""))),
             amount_due=money(data["amount_due"]),
         )
 
-    def pay(self, request: PayRequest) -> BillerPending | BillerRefused | BillerTimedOut | BillerError:
+    def pay(
+        self, request: PayRequest
+    ) -> BillerPending | BillerRefused | BillerTimedOut | BillerError:
         payload = {
             "phone_number": request.input_fields.get("phoneNumber", ""),
             "amount": str(request.amount),
@@ -65,7 +83,9 @@ class TopUpNetAdapter(BillerAdapter):
             reason=str(data.get("message", "TopUpNet refused the top-up.")),
         )
 
-    def check_status(self, reference: str) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
+    def check_status(
+        self, reference: str
+    ) -> BillerAccepted | BillerRefused | BillerTimedOut | BillerError:
         try:
             response = httpx.get(
                 f"{self.base_url}/v1/topups/{quote(reference, safe='')}",
