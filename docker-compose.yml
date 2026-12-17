@@ -1,48 +1,51 @@
 name: paylink
-
 services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-paylink}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paylink}
-      POSTGRES_DB: ${POSTGRES_DB:-paylink}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
+      POSTGRES_USER: paylink
+      POSTGRES_PASSWORD: paylink
+      POSTGRES_DB: paylink
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U paylink -d paylink"]
       interval: 5s
       timeout: 3s
       retries: 10
-      start_period: 5s
-
+  electroco:
+    build: ./mocks/electroco
+    environment:
+      ELECTROCO_SIGNING_SECRET: local-electroco-secret
+      ELECTROCO_MODE: normal
+      ELECTROCO_DELAY_SECONDS: "12"
+    ports: ["8001:8001"]
+  aquaco:
+    build: ./mocks/aquaco
+    environment:
+      AQUACO_MODE: normal
+    ports: ["8002:8002"]
+  topupnet:
+    build: ./mocks/topupnet
+    environment:
+      TOPUPNET_CALLBACK_DELAY: "2"
+      TOPUPNET_RESULT: success
+      TOPUPNET_DUPLICATE_CALLBACK: "true"
+      PAYLINK_CALLBACK_URL: http://app:8080/callbacks/topupnet
+    ports: ["8003:8003"]
   app:
-    build:
-      context: .
+    build: .
     restart: unless-stopped
-    # Bring the schema up to date before serving.
     command: sh -c "alembic upgrade head && uvicorn paylink.main:app --host 0.0.0.0 --port 8080"
     environment:
       PAYLINK_ENVIRONMENT: local
-      PAYLINK_DATABASE_URL: postgresql://${POSTGRES_USER:-paylink}:${POSTGRES_PASSWORD:-paylink}@db:5432/${POSTGRES_DB:-paylink}
-    ports:
-      - "${PAYLINK_PORT:-8080}:8080"
+      PAYLINK_DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
+    ports: ["8080:8080"]
     depends_on:
-      db:
-        condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"
-      interval: 10s
-      timeout: 3s
-      retries: 5
-      start_period: 10s
-
+      db: {condition: service_healthy}
+      electroco: {condition: service_started}
+      aquaco: {condition: service_started}
+      topupnet: {condition: service_started}
 volumes:
   pgdata:
