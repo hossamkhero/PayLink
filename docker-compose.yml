@@ -19,6 +19,33 @@ services:
       retries: 10
       start_period: 5s
 
+  electroco:
+    build: ./mocks/electroco
+    environment:
+      ELECTROCO_SIGNING_SECRET: ${ELECTROCO_SIGNING_SECRET:-local-electroco-secret}
+      ELECTROCO_MODE: ${ELECTROCO_MODE:-normal}
+      ELECTROCO_DELAY_SECONDS: ${ELECTROCO_DELAY_SECONDS:-12}
+    ports:
+      - "${ELECTROCO_PORT:-8001}:8001"
+
+  aquaco:
+    build: ./mocks/aquaco
+    environment:
+      AQUACO_MODE: ${AQUACO_MODE:-normal}
+      AQUACO_DELAY_SECONDS: ${AQUACO_DELAY_SECONDS:-3}
+    ports:
+      - "${AQUACO_PORT:-8002}:8002"
+
+  topupnet:
+    build: ./mocks/topupnet
+    environment:
+      TOPUPNET_CALLBACK_DELAY: ${TOPUPNET_CALLBACK_DELAY:-2}
+      TOPUPNET_RESULT: ${TOPUPNET_RESULT:-success}
+      TOPUPNET_DUPLICATE_CALLBACK: ${TOPUPNET_DUPLICATE_CALLBACK:-false}
+      PAYLINK_CALLBACK_URL: ${PAYLINK_CALLBACK_URL:-http://app:8080/callbacks/topupnet}
+    ports:
+      - "${TOPUPNET_PORT:-8003}:8003"
+
   app:
     build:
       context: .
@@ -33,6 +60,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      electroco:
+        condition: service_started
+      aquaco:
+        condition: service_started
+      topupnet:
+        condition: service_started
     healthcheck:
       test:
         - CMD
