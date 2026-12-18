@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from paylink.accounts.models import AccountHolder, LedgerEntry, StaffUser, Wallet
@@ -95,6 +96,25 @@ def wallet_of(db: Session, account_holder_id: UUID) -> Wallet:
         raise NotFound("This account has no wallet.", code="WALLET_NOT_FOUND")
 
     return wallet
+
+
+def biller_wallet(db: Session, biller_id: UUID) -> Wallet:
+    """The biller's payable wallet, opened the first time money is owed to it.
+
+    Billers are added through the catalog, which does not create wallets, so the first completed
+    payment opens it. Two completions racing for the same biller lose the unique key, and the loser
+    reads the winner's wallet.
+    """
+    wallet = db.scalars(select(Wallet).where(Wallet.biller_id == biller_id)).one_or_none()
+
+    if wallet is not None:
+        return wallet
+
+    try:
+        with db.begin_nested():
+            return open_wallet(db, "BILLER_PAYABLE", biller_id=biller_id)
+    except IntegrityError:
+        return db.scalars(select(Wallet).where(Wallet.biller_id == biller_id)).one()
 
 
 def system_wallet(db: Session, wallet_type: str) -> Wallet:
