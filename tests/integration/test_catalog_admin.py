@@ -20,7 +20,7 @@ from paylink.shared.errors import Unprocessable
 from paylink.shared.models import AuditLog
 
 NEW_BILLER = {
-    "code": "NETCO",
+    "code": "FIBERCO",
     "name": "NetCo",
     "protocol": "REST",
     "adapter_key": "netco",
@@ -166,7 +166,7 @@ def test_the_admin_edits_a_biller_and_a_service(admin_client: TestClient) -> Non
 
     assert edited_biller["name"] == "NetCo Egypt"
     assert edited_biller["timeout_seconds"] == 15
-    assert edited_biller["code"] == "NETCO"
+    assert edited_biller["code"] == "FIBERCO"
     assert edited_service["required_fields"] == ["landlineNumber", "area"]
 
 
@@ -232,7 +232,7 @@ def test_creating_a_biller_is_audited_with_who_what_and_after(
     assert row.actor_id == admin.id
     assert row.action == "BILLER_CREATED"
     assert row.entity_type == "biller"
-    assert row.after_state["code"] == "NETCO"
+    assert row.after_state["code"] == "FIBERCO"
     assert row.before_state is None
     assert row.created_at is not None
 

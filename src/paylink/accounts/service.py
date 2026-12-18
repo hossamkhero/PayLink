@@ -2,16 +2,25 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from paylink.accounts.models import AccountHolder, LedgerEntry, StaffUser, Wallet
-from paylink.shared.audit import SYSTEM, Actor, record_money
-from paylink.shared.auth import CurrentUser, as_current_user, verify_password
-from paylink.shared.errors import NotFound, Unauthenticated, Unprocessable
+from paylink.accounts.models import (
+    AccountHolder,
+    LedgerEntry,
+    StaffUser,
+    TopUp,
+    VerificationRequest,
+    Wallet,
+)
+from paylink.shared.audit import SYSTEM, Actor, record_admin, record_money
+from paylink.shared.auth import CurrentUser, as_current_user, hash_password, verify_password
+from paylink.shared.errors import Conflict, NotFound, Unauthenticated, Unprocessable
+from paylink.shared.models import AuditLog
 from paylink.shared.money import ZERO, Money, money
 
 # Login
@@ -292,3 +301,204 @@ def capture(
         correlation_id=correlation_id,
         payment_id=payment_id,
     )
+
+
+# Registration, verification, history, top-ups and audit view (FR-1..FR-4, FR-25)
+
+
+def register_customer(
+    db: Session,
+    *,
+    name: str,
+    phone: str,
+    email: str | None,
+    password: str,
+) -> tuple[AccountHolder, Wallet]:
+    """Create a BASIC customer and an empty wallet with its LEDGER_OPEN entry (US-01)."""
+    existing = db.scalar(select(AccountHolder.id).where(AccountHolder.phone == phone))
+
+    if existing is not None:
+        raise Conflict("That phone number is already registered.", code="PHONE_ALREADY_REGISTERED")
+
+    customer = AccountHolder(
+        type="CUSTOMER",
+        name=name,
+        phone=phone,
+        email=email,
+        password_hash=hash_password(password),
+        verification_level="BASIC",
+    )
+
+    try:
+        with db.begin_nested():
+            db.add(customer)
+            db.flush()
+    except IntegrityError as error:
+        raise Conflict(
+            "That phone number is already registered.", code="PHONE_ALREADY_REGISTERED"
+        ) from error
+
+    wallet = open_wallet(db, "CUSTOMER", holder=customer)
+
+    return customer, wallet
+
+
+def ledger_history(
+    db: Session, wallet_id: UUID, *, limit: int = 20, offset: int = 0
+) -> Sequence[LedgerEntry]:
+    """Paginated ledger entries for one wallet, newest first (US-03)."""
+    return db.scalars(
+        select(LedgerEntry)
+        .where(LedgerEntry.wallet_id == wallet_id)
+        .order_by(LedgerEntry.created_at.desc(), LedgerEntry.id.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+
+
+def submit_verification(
+    db: Session, account_holder_id: UUID, document_ref: str
+) -> VerificationRequest:
+    """Record a customer's request to upgrade to VERIFIED (US-02)."""
+    req = VerificationRequest(
+        account_holder_id=account_holder_id,
+        document_ref=document_ref,
+        status="PENDING",
+    )
+
+    db.add(req)
+    db.flush()
+
+    return req
+
+
+def approve_verification(
+    db: Session, request_id: UUID, actor: Actor
+) -> tuple[VerificationRequest, AccountHolder]:
+    """Approve a verification request and upgrade the customer to VERIFIED (US-02, US-24)."""
+    req = db.get(VerificationRequest, request_id)
+
+    if req is None:
+        raise NotFound("No verification request has that id.", code="VERIFICATION_NOT_FOUND")
+
+    customer = db.get(AccountHolder, req.account_holder_id)
+
+    if customer is None:
+        raise NotFound("No account holder has that id.", code="ACCOUNT_NOT_FOUND")
+
+    before = {"verification_level": customer.verification_level}
+    req.status = "APPROVED"
+    req.reviewed_by = actor.id
+    req.reviewed_at = datetime.now(UTC)
+    customer.verification_level = "VERIFIED"
+
+    record_admin(
+        db,
+        actor,
+        action="VERIFICATION_APPROVED",
+        reason_code="KYC_APPROVED",
+        entity_type="account_holder",
+        entity_id=customer.id,
+        before=before,
+        after={"verification_level": "VERIFIED"},
+        details={"verification_request_id": str(req.id)},
+    )
+    db.flush()
+
+    return req, customer
+
+
+def _positive_amount(amount: Money) -> Money:
+    value = money(amount)
+
+    if value <= ZERO:
+        raise Unprocessable("Amount must be greater than zero.", code="INVALID_AMOUNT")
+
+    return value
+
+
+def topup_card(db: Session, customer_id: UUID, amount: Money, actor: Actor) -> TopUp:
+    """Simulated card top-up into a customer's wallet (US-04 AC1)."""
+    value = _positive_amount(amount)
+    wallet = wallet_of(db, customer_id)
+    clearing = system_wallet(db, "TOPUP_CLEARING")
+    topup = TopUp(
+        reference=f"TU-{uuid4().hex[:10].upper()}",
+        account_holder_id=customer_id,
+        customer_type="CUSTOMER",
+        channel="CARD",
+        amount=value,
+        status="COMPLETED",
+    )
+
+    db.add(topup)
+    db.flush()
+    post(
+        db,
+        [
+            Movement(clearing.id, "TOPUP", available_delta=-value),
+            Movement(wallet.id, "TOPUP", available_delta=value),
+        ],
+        reason_code="TOPUP_CARD",
+        actor=actor,
+        topup_id=topup.id,
+    )
+
+    return topup
+
+
+def topup_agent_cash(
+    db: Session, agent_id: UUID, customer_phone: str, amount: Money, actor: Actor
+) -> TopUp:
+    """Agent cash-in top-up: debits agent wallet and credits customer wallet (US-04 AC2)."""
+    value = _positive_amount(amount)
+    customer = db.scalar(
+        select(AccountHolder).where(
+            AccountHolder.phone == customer_phone, AccountHolder.type == "CUSTOMER"
+        )
+    )
+
+    if customer is None:
+        raise NotFound("No customer has that phone number.", code="CUSTOMER_NOT_FOUND")
+
+    agent_wallet = wallet_of(db, agent_id)
+    customer_wallet = wallet_of(db, customer.id)
+    topup = TopUp(
+        reference=f"TU-{uuid4().hex[:10].upper()}",
+        account_holder_id=customer.id,
+        customer_type="CUSTOMER",
+        agent_id=agent_id,
+        agent_type="AGENT",
+        channel="AGENT_CASH",
+        amount=value,
+        status="COMPLETED",
+    )
+
+    db.add(topup)
+    db.flush()
+    post(
+        db,
+        [
+            Movement(agent_wallet.id, "TOPUP_CASH_IN", available_delta=-value),
+            Movement(customer_wallet.id, "TOPUP", available_delta=value),
+        ],
+        reason_code="TOPUP_AGENT_CASH",
+        actor=actor,
+        topup_id=topup.id,
+    )
+
+    return topup
+
+
+def list_audit_logs(
+    db: Session, *, audit_type: str | None = None, limit: int = 50, offset: int = 0
+) -> Sequence[AuditLog]:
+    """Read audit log rows newest first for staff/auditors (US-24)."""
+    stmt = select(AuditLog)
+
+    if audit_type is not None:
+        stmt = stmt.where(AuditLog.audit_type == audit_type.upper())
+
+    return db.scalars(
+        stmt.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit).offset(offset)
+    ).all()
