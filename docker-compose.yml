@@ -19,6 +19,20 @@ services:
       retries: 10
       start_period: 5s
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   electroco:
     build: ./mocks/electroco
     environment:
@@ -47,6 +61,7 @@ services:
       - "${TOPUPNET_PORT:-8003}:8003"
 
   app:
+    image: paylink:${PAYLINK_IMAGE_TAG:-latest}
     build:
       context: .
     restart: unless-stopped
@@ -55,10 +70,14 @@ services:
     environment:
       PAYLINK_ENVIRONMENT: local
       PAYLINK_DATABASE_URL: postgresql://${POSTGRES_USER:-paylink}:${POSTGRES_PASSWORD:-paylink}@db:5432/${POSTGRES_DB:-paylink}
+      PAYLINK_REDIS_URL: redis://redis:6379/0
+      PAYLINK_EVENT_STREAM: ${PAYLINK_EVENT_STREAM:-paylink:events}
     ports:
       - "${PAYLINK_PORT:-8080}:8080"
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       electroco:
         condition: service_started
@@ -77,5 +96,63 @@ services:
       retries: 5
       start_period: 10s
 
+  notification-worker:
+    image: paylink:${PAYLINK_IMAGE_TAG:-latest}
+    build:
+      context: .
+    restart: unless-stopped
+    command: ["python", "-m", "paylink.notifications.worker"]
+    environment:
+      PAYLINK_ENVIRONMENT: local
+      PAYLINK_DATABASE_URL: postgresql://${POSTGRES_USER:-paylink}:${POSTGRES_PASSWORD:-paylink}@db:5432/${POSTGRES_DB:-paylink}
+      PAYLINK_REDIS_URL: redis://redis:6379/0
+      PAYLINK_EVENT_STREAM: ${PAYLINK_EVENT_STREAM:-paylink:events}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      app:
+        condition: service_healthy
+
+  reconciliation-worker:
+    image: paylink:${PAYLINK_IMAGE_TAG:-latest}
+    build:
+      context: .
+    restart: unless-stopped
+    command: ["python", "-m", "paylink.reconciliation.worker"]
+    environment:
+      PAYLINK_ENVIRONMENT: local
+      PAYLINK_DATABASE_URL: postgresql://${POSTGRES_USER:-paylink}:${POSTGRES_PASSWORD:-paylink}@db:5432/${POSTGRES_DB:-paylink}
+      PAYLINK_REDIS_URL: redis://redis:6379/0
+      PAYLINK_EVENT_STREAM: ${PAYLINK_EVENT_STREAM:-paylink:events}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      app:
+        condition: service_healthy
+
+  payment-retry-worker:
+    image: paylink:${PAYLINK_IMAGE_TAG:-latest}
+    build:
+      context: .
+    restart: unless-stopped
+    command: ["python", "-m", "paylink.payments.worker"]
+    environment:
+      PAYLINK_ENVIRONMENT: local
+      PAYLINK_DATABASE_URL: postgresql://${POSTGRES_USER:-paylink}:${POSTGRES_PASSWORD:-paylink}@db:5432/${POSTGRES_DB:-paylink}
+      PAYLINK_REDIS_URL: redis://redis:6379/0
+      PAYLINK_RETRY_POLL_SECONDS: ${PAYLINK_RETRY_POLL_SECONDS:-10}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      app:
+        condition: service_healthy
+
 volumes:
   pgdata:
+  redisdata:

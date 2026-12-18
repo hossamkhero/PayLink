@@ -64,7 +64,7 @@ def get_engine() -> Engine:
     # imported before the first flush, or a foreign key can't find its table.
     import paylink.models  # noqa: F401
 
-    return create_engine(database_url(), pool_pre_ping=True)
+    return create_engine(database_url(), pool_pre_ping=True, pool_size=20, max_overflow=30)
 
 
 @lru_cache

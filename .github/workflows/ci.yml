@@ -9,6 +9,12 @@ on:
   pull_request:
   # Adds a "Run workflow" button in the Actions tab.
   workflow_dispatch:
+    inputs:
+      deploy_local:
+        description: "Run the local deploy job on a self-hosted runner after CI passes"
+        required: false
+        type: boolean
+        default: false
 
 # One run per ref. A new commit on a PR cancels its superseded run; master
 # runs queue instead, so every merge keeps its own result.
@@ -110,10 +116,43 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       # push: false — this only proves the Dockerfile builds; nothing is published.
-      - name: Build (no push)
+      - name: Build app image (no push)
         uses: docker/build-push-action@v6
         with:
           context: .
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Build ElectroCo mock image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./mocks/electroco
+          push: false
+
+      - name: Build AquaCo mock image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./mocks/aquaco
+          push: false
+
+      - name: Build TopUpNet mock image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./mocks/topupnet
+          push: false
+
+  deploy:
+    name: Local Deploy
+    runs-on: self-hosted
+    needs: [lint, test, build]
+    # Runs on every push to master once a self-hosted runner is registered and
+    # vars.ENABLE_LOCAL_DEPLOY is set to "true", or on manual workflow_dispatch.
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.ENABLE_LOCAL_DEPLOY == 'true')
+      || (github.event_name == 'workflow_dispatch' && inputs.deploy_local == true)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy full stack locally and verify health
+        run: bash scripts/deploy.sh
