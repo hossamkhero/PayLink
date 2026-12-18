@@ -5,13 +5,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from paylink.accounts.models import (
+    AccountBlock,
     AccountHolder,
     LedgerEntry,
+    LimitPolicy,
     StaffUser,
     TopUp,
     VerificationRequest,
@@ -447,19 +449,24 @@ def topup_card(db: Session, customer_id: UUID, amount: Money, actor: Actor) -> T
     return topup
 
 
+def customer_by_phone(db: Session, phone: str) -> AccountHolder:
+    """Look up a customer by phone number, or raise NotFound."""
+    customer = db.scalar(
+        select(AccountHolder).where(AccountHolder.phone == phone, AccountHolder.type == "CUSTOMER")
+    )
+
+    if customer is None:
+        raise NotFound("No customer has that phone number.", code="CUSTOMER_NOT_FOUND")
+
+    return customer
+
+
 def topup_agent_cash(
     db: Session, agent_id: UUID, customer_phone: str, amount: Money, actor: Actor
 ) -> TopUp:
     """Agent cash-in top-up: debits agent wallet and credits customer wallet (US-04 AC2)."""
     value = _positive_amount(amount)
-    customer = db.scalar(
-        select(AccountHolder).where(
-            AccountHolder.phone == customer_phone, AccountHolder.type == "CUSTOMER"
-        )
-    )
-
-    if customer is None:
-        raise NotFound("No customer has that phone number.", code="CUSTOMER_NOT_FOUND")
+    customer = customer_by_phone(db, customer_phone)
 
     agent_wallet = wallet_of(db, agent_id)
     customer_wallet = wallet_of(db, customer.id)
@@ -502,3 +509,124 @@ def list_audit_logs(
     return db.scalars(
         stmt.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit).offset(offset)
     ).all()
+
+
+def block_account(
+    db: Session,
+    account_holder_id: UUID,
+    reason_code: str,
+    actor: Actor,
+    *,
+    blocked_until: datetime | None = None,
+) -> AccountBlock:
+    """Block an account until unblocked or until `blocked_until` (FR-21)."""
+    holder = db.get(AccountHolder, account_holder_id)
+
+    if holder is None:
+        raise NotFound("No account holder has that id.", code="ACCOUNT_NOT_FOUND")
+
+    now = datetime.now(UTC)
+    block = AccountBlock(
+        account_holder_id=holder.id,
+        reason_code=reason_code,
+        blocked_from=now,
+        blocked_until=blocked_until,
+        created_by=actor.id,
+    )
+
+    db.add(block)
+    db.flush()
+    record_admin(
+        db,
+        actor,
+        action="BLOCK_ACCOUNT",
+        reason_code=reason_code,
+        entity_type="account_holder",
+        entity_id=holder.id,
+        after={
+            "block_id": str(block.id),
+            "blocked_from": block.blocked_from,
+            "blocked_until": block.blocked_until,
+            "reason_code": reason_code,
+        },
+    )
+
+    return block
+
+
+def unblock_account(db: Session, account_holder_id: UUID, reason_code: str, actor: Actor) -> int:
+    """Expire all currently active blocks for an account (FR-21)."""
+    holder = db.get(AccountHolder, account_holder_id)
+
+    if holder is None:
+        raise NotFound("No account holder has that id.", code="ACCOUNT_NOT_FOUND")
+
+    now = datetime.now(UTC)
+    active = db.scalars(
+        select(AccountBlock).where(
+            AccountBlock.account_holder_id == holder.id,
+            or_(AccountBlock.blocked_until.is_(None), AccountBlock.blocked_until > now),
+        )
+    ).all()
+
+    for block in active:
+        block.blocked_until = now
+
+    record_admin(
+        db,
+        actor,
+        action="UNBLOCK_ACCOUNT",
+        reason_code=reason_code,
+        entity_type="account_holder",
+        entity_id=holder.id,
+        after={"unblocked_count": len(active)},
+    )
+    db.flush()
+
+    return len(active)
+
+
+def list_limit_policies(db: Session) -> Sequence[LimitPolicy]:
+    """All configured verification-level payment limits (FR-24)."""
+    return db.scalars(select(LimitPolicy).order_by(LimitPolicy.verification_level)).all()
+
+
+def update_limit_policy(
+    db: Session,
+    verification_level: str,
+    single_limit: Money,
+    daily_limit: Money,
+    actor: Actor,
+) -> LimitPolicy:
+    """Update single and daily payment limits without redeploying (FR-24)."""
+    single = _positive_amount(single_limit)
+    daily = _positive_amount(daily_limit)
+
+    if single > daily:
+        raise Unprocessable(
+            "Single payment limit cannot exceed the daily limit.", code="INVALID_LIMIT_POLICY"
+        )
+
+    level = verification_level.upper()
+    policy = db.get(LimitPolicy, level)
+
+    if policy is None:
+        raise NotFound(f"No limit policy for {level!r}.", code="LIMIT_POLICY_NOT_FOUND")
+
+    before = {"single_limit": policy.single_limit, "daily_limit": policy.daily_limit}
+    policy.single_limit = single
+    policy.daily_limit = daily
+
+    record_admin(
+        db,
+        actor,
+        action="UPDATE_LIMIT_POLICY",
+        reason_code="CONFIG_CHANGE",
+        entity_type="limit_policy",
+        entity_id=None,
+        before=before,
+        after={"verification_level": level, "single_limit": single, "daily_limit": daily},
+    )
+    db.flush()
+
+    return policy

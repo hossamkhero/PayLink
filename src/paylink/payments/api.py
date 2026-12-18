@@ -6,8 +6,9 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
+from paylink.accounts import service as accounts
 from paylink.payments import service, states
 from paylink.payments.models import Payment
 from paylink.shared.auth import CurrentUser, CurrentUserDep, require_role
@@ -34,6 +35,8 @@ class PaymentView(BaseModel):
     amount: Decimal
     service_fee: Decimal
     total: Decimal
+    initiated_by_agent_id: UUID | None = None
+    commission_amount: Decimal | None = None
     biller_reference: str | None
     rejection_reason: str | None
     failure_reason: str | None
@@ -56,6 +59,21 @@ class TransitionView(BaseModel):
 class SubmitRequest(BaseModel):
     """Confirm an inquiry. The Idempotency-Key header is what makes a retry safe."""
 
+    inquiry_id: UUID
+
+
+class AgentInquiryRequest(BaseModel):
+    """An agent starts a bill inquiry on behalf of a customer (FR-17)."""
+
+    customer_phone: str = Field(min_length=4)
+    biller_service_id: UUID
+    input_fields: dict[str, str]
+
+
+class AgentSubmitRequest(BaseModel):
+    """An agent confirms an inquiry on behalf of a customer (FR-17)."""
+
+    customer_phone: str = Field(min_length=4)
     inquiry_id: UUID
 
 
@@ -172,6 +190,37 @@ def confirm_payment(
     """
     inquiry = service.inquiry_for(db, body.inquiry_id, user.id)
     payment = service.pay(db, inquiry, idempotency_key, user.actor)
+
+    if payment.status == states.PaymentStatus.FUNDS_HELD.value:
+        payment = service.send(db, payment)
+
+    return PaymentView.model_validate(payment)
+
+
+@router.post("/agent/inquiries", status_code=201)
+def agent_start_inquiry(
+    body: AgentInquiryRequest,
+    _user: Annotated[CurrentUser, Depends(require_role("AGENT"))],
+    db: DB,
+) -> InquiryView:
+    """Start a bill inquiry for a customer at an agent terminal (FR-17, US-18)."""
+    customer = accounts.customer_by_phone(db, body.customer_phone)
+    inquiry = service.create_inquiry(db, customer.id, body.biller_service_id, body.input_fields)
+
+    return InquiryView.model_validate(inquiry)
+
+
+@router.post("/agent/payments", status_code=201)
+def agent_confirm_payment(
+    body: AgentSubmitRequest,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1)],
+    user: Annotated[CurrentUser, Depends(require_role("AGENT"))],
+    db: DB,
+) -> PaymentView:
+    """Pay a customer's inquiry on their behalf and record the agent for commission (FR-17)."""
+    customer = accounts.customer_by_phone(db, body.customer_phone)
+    inquiry = service.inquiry_for(db, body.inquiry_id, customer.id)
+    payment = service.pay(db, inquiry, idempotency_key, user.actor, initiated_by_agent_id=user.id)
 
     if payment.status == states.PaymentStatus.FUNDS_HELD.value:
         payment = service.send(db, payment)

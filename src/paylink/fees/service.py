@@ -7,14 +7,16 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from paylink.accounts.models import AccountHolder
-from paylink.catalog.models import BillerService
+from paylink.catalog.models import Biller, BillerService
 from paylink.fees import repo
 from paylink.fees.models import FeeRule, FeeTier, Promotion
+from paylink.shared.audit import Actor, record_admin
 from paylink.shared.config import get_settings
-from paylink.shared.errors import Unprocessable
+from paylink.shared.errors import NotFound, Unprocessable
 from paylink.shared.money import ZERO, Money, money, percent_of
 
 
@@ -174,3 +176,158 @@ CALCULATORS: dict[str, Callable[[Session, FeeRule, Money], RuleFee]] = {
     "PERCENTAGE": percentage_fee,
     "TIERED": tiered_fee,
 }
+
+
+@dataclass(frozen=True)
+class TierInput:
+    min_amount: Decimal
+    max_amount: Decimal | None
+    fee: Decimal
+
+
+def list_fee_rules(db: Session) -> Sequence[FeeRule]:
+    """All configured service fee rules (FR-24)."""
+    return db.scalars(select(FeeRule).order_by(FeeRule.biller_service_id)).all()
+
+
+def upsert_fee_rule(
+    db: Session,
+    biller_service_id: UUID,
+    fee_type: str,
+    actor: Actor,
+    *,
+    fixed_amount: Decimal | None = None,
+    percentage: Decimal | None = None,
+    min_fee: Decimal | None = None,
+    tiers: Sequence[TierInput] | None = None,
+) -> FeeRule:
+    """Create or update a service's fee rule without redeploying (FR-24)."""
+    service = db.get(BillerService, biller_service_id)
+
+    if service is None:
+        raise NotFound("No biller service has that id.", code="SERVICE_NOT_FOUND")
+
+    kind = fee_type.upper()
+
+    if kind not in CALCULATORS:
+        raise Unprocessable(f"Unknown fee type {kind}.", code="FEE_TYPE_UNKNOWN")
+
+    if kind == "FIXED" and fixed_amount is None:
+        raise Unprocessable("FIXED rule requires fixed_amount.", code="FEE_RULE_INCOMPLETE")
+
+    if kind == "PERCENTAGE" and percentage is None:
+        raise Unprocessable("PERCENTAGE rule requires percentage.", code="FEE_RULE_INCOMPLETE")
+
+    if kind == "TIERED" and not tiers:
+        raise Unprocessable("TIERED rule requires at least one tier.", code="FEE_RULE_INCOMPLETE")
+
+    rule = repo.rule_for(db, biller_service_id)
+    before = (
+        None
+        if rule is None
+        else {
+            "fee_type": rule.fee_type,
+            "fixed_amount": rule.fixed_amount,
+            "percentage": rule.percentage,
+            "min_fee": rule.min_fee,
+        }
+    )
+
+    if rule is None:
+        rule = FeeRule(biller_service_id=biller_service_id, fee_type=kind)
+        db.add(rule)
+
+    rule.fee_type = kind
+    rule.fixed_amount = None if fixed_amount is None else money(fixed_amount)
+    rule.percentage = percentage
+    rule.min_fee = None if min_fee is None else money(min_fee)
+    db.flush()
+
+    if kind == "TIERED" and tiers is not None:
+        db.execute(delete(FeeTier).where(FeeTier.fee_rule_id == rule.id))
+
+        for tier in tiers:
+            db.add(
+                FeeTier(
+                    fee_rule_id=rule.id,
+                    min_amount=money(tier.min_amount),
+                    max_amount=None if tier.max_amount is None else money(tier.max_amount),
+                    fee=money(tier.fee),
+                )
+            )
+
+    record_admin(
+        db,
+        actor,
+        action="UPDATE_FEE_RULE",
+        reason_code="CONFIG_CHANGE",
+        entity_type="fee_rule",
+        entity_id=rule.id,
+        before=before,
+        after={
+            "biller_service_id": str(biller_service_id),
+            "fee_type": rule.fee_type,
+            "fixed_amount": rule.fixed_amount,
+            "percentage": rule.percentage,
+            "min_fee": rule.min_fee,
+        },
+    )
+    db.flush()
+
+    return rule
+
+
+def create_promotion(
+    db: Session,
+    *,
+    starts_at: datetime,
+    ends_at: datetime,
+    actor: Actor,
+    biller_id: UUID | None = None,
+    biller_service_id: UUID | None = None,
+    fee_override: Decimal = Decimal("0.00"),
+) -> Promotion:
+    """Create a promotion overriding the fee for one biller or one service (BR-6, FR-24)."""
+    # A promotion must target exactly one of biller_id or biller_service_id.
+    if (biller_id is None) == (biller_service_id is None):
+        raise Unprocessable(
+            "Provide either biller_id or biller_service_id, not both.", code="INVALID_PROMOTION"
+        )
+
+    if ends_at <= starts_at:
+        raise Unprocessable("ends_at must be after starts_at.", code="INVALID_PROMOTION")
+
+    if biller_id is not None and db.get(Biller, biller_id) is None:
+        raise NotFound("No biller has that id.", code="BILLER_NOT_FOUND")
+
+    if biller_service_id is not None and db.get(BillerService, biller_service_id) is None:
+        raise NotFound("No biller service has that id.", code="SERVICE_NOT_FOUND")
+
+    promo = Promotion(
+        biller_id=biller_id,
+        biller_service_id=biller_service_id,
+        fee_override=money(fee_override),
+        starts_at=starts_at,
+        ends_at=ends_at,
+        active=True,
+    )
+
+    db.add(promo)
+    db.flush()
+    record_admin(
+        db,
+        actor,
+        action="CREATE_PROMOTION",
+        reason_code="CONFIG_CHANGE",
+        entity_type="promotion",
+        entity_id=promo.id,
+        after={
+            "biller_id": str(biller_id) if biller_id else None,
+            "biller_service_id": str(biller_service_id) if biller_service_id else None,
+            "fee_override": promo.fee_override,
+            "starts_at": starts_at,
+            "ends_at": ends_at,
+        },
+    )
+
+    return promo

@@ -102,6 +102,31 @@ class TopUpView(BaseModel):
     created_at: datetime
 
 
+class BlockRequest(BaseModel):
+    reason_code: str = Field(default="MANUAL_REVIEW", min_length=1)
+    blocked_until: datetime | None = None
+
+
+class BlockView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    account_holder_id: UUID
+    reason_code: str
+    blocked_from: datetime
+    blocked_until: datetime | None
+    created_by: UUID | None
+
+
+class UnblockRequest(BaseModel):
+    reason_code: str = Field(default="MANUAL_RELEASE", min_length=1)
+
+
+class UnblockView(BaseModel):
+    account_holder_id: UUID
+    unblocked_count: int
+
+
 class AuditLogView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -251,3 +276,33 @@ def read_audit_logs(
     rows = service.list_audit_logs(db, audit_type=audit_type, limit=limit, offset=offset)
 
     return [AuditLogView.model_validate(row) for row in rows]
+
+
+@router.post("/admin/accounts/{account_id}/block", status_code=201)
+def block_account(
+    account_id: UUID,
+    body: BlockRequest,
+    user: Annotated[CurrentUser, Depends(require_role("SUPPORT", "ADMIN", "RISK"))],
+    db: DB,
+) -> BlockView:
+    block = service.block_account(
+        db,
+        account_id,
+        body.reason_code,
+        user.actor,
+        blocked_until=body.blocked_until,
+    )
+
+    return BlockView.model_validate(block)
+
+
+@router.post("/admin/accounts/{account_id}/unblock")
+def unblock_account(
+    account_id: UUID,
+    body: UnblockRequest,
+    user: Annotated[CurrentUser, Depends(require_role("SUPPORT", "ADMIN", "RISK"))],
+    db: DB,
+) -> UnblockView:
+    count = service.unblock_account(db, account_id, body.reason_code, user.actor)
+
+    return UnblockView(account_holder_id=account_id, unblocked_count=count)
