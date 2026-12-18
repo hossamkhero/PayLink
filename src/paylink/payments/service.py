@@ -27,6 +27,7 @@ from paylink.integrations.base import (
     PayRequest,
 )
 from paylink.integrations.models import BillerCallbackLog, BillerCallLog
+from paylink.notifications import service as notifications
 from paylink.notifications.models import Notification
 from paylink.payments import states
 from paylink.payments.models import IdempotencyRecord, Inquiry, Payment, PaymentStateHistory
@@ -543,6 +544,7 @@ def complete(db: Session, payment: Payment) -> None:
         payment.commission_amount = commission_amount
 
     db.flush()
+    notifications.queue_payment_result(db, payment, "COMPLETED")
 
 
 def refund(db: Session, payment: Payment, reason: str | None = None) -> None:
@@ -564,6 +566,7 @@ def refund(db: Session, payment: Payment, reason: str | None = None) -> None:
     )
 
     transition(db, payment, states.PaymentEvent.HOLD_RELEASED)
+    notifications.queue_payment_result(db, payment, "FAILED", reason=reason)
 
 
 # Sending the payment to the biller (FR-9, US-10). The adapter call is integrations/'; what is
