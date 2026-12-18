@@ -9,15 +9,43 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from paylink.accounts import service as accounts
 from paylink.accounts.models import AccountBlock, AccountHolder, LedgerEntry
+from paylink.integrations import registry
+from paylink.integrations.base import BillerAccepted, BillerAdapter, PayRequest
 from paylink.payments.models import Inquiry, Payment
 
 KEY = "one-tap-123"
+
+
+class _AcceptingElectroCo(BillerAdapter):
+    def inquire(self, input_fields):
+        raise NotImplementedError
+
+    def pay(self, request: PayRequest):
+        return BillerAccepted(biller_reference=f"EC-{request.reference}")
+
+    def check_status(self, reference: str):
+        raise NotImplementedError
+
+
+@pytest.fixture(autouse=True)
+def _stub_electroco():
+    registry.load_adapters()
+    previous = registry.ADAPTERS.get("electroco")
+    registry.ADAPTERS["electroco"] = _AcceptingElectroCo
+
+    yield
+
+    if previous is None:
+        registry.ADAPTERS.pop("electroco", None)
+    else:
+        registry.ADAPTERS["electroco"] = previous
 
 
 def submit(client: TestClient, inquiry: Inquiry, key: str = KEY):
@@ -130,14 +158,15 @@ def test_a_new_key_after_a_top_up_pays(
     accepted = submit(sara_client, inquiry, key="after-top-up")
 
     assert accepted.status_code == 201, accepted.text
-    assert accepted.json()["status"] == "FUNDS_HELD"
+    assert accepted.json()["status"] == "COMPLETED"
     assert accepted.json()["id"] != rejected.json()["id"]
     assert payments_of(db, sara) == 2
     assert ledger_for(db, UUID(rejected.json()["id"])) == []
 
-    [entry] = ledger_for(db, UUID(accepted.json()["id"]))
+    wallet = accounts.wallet_of(db, sara.id).id
+    entries = [e for e in ledger_for(db, UUID(accepted.json()["id"])) if e.wallet_id == wallet]
 
-    assert entry.entry_type == "HOLD"
+    assert [e.entry_type for e in entries] == ["HOLD", "CHARGE"]
 
 
 def test_a_velocity_block_rejects_the_sixth_payment(
@@ -226,7 +255,7 @@ def test_an_expired_block_no_longer_rejects(
     response = submit(sara_client, make_inquiry(sara))
 
     assert response.status_code == 201, response.text
-    assert response.json()["status"] == "FUNDS_HELD"
+    assert response.json()["status"] == "COMPLETED"
 
 
 def test_the_daily_limit_ignores_rejected_payments(
@@ -243,7 +272,7 @@ def test_the_daily_limit_ignores_rejected_payments(
     response = submit(sara_client, make_inquiry(sara, amount=Decimal("200.00")))
 
     assert response.status_code == 201, response.text
-    assert response.json()["status"] == "FUNDS_HELD"
+    assert response.json()["status"] == "COMPLETED"
 
 
 def test_the_daily_limit_counts_failed_payments(

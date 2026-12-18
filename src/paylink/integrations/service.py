@@ -45,9 +45,23 @@ def inquire(
     adapter: BillerAdapter | None = None,
 ) -> BillerResult:
     """Build the biller's adapter (unless supplied), run an inquiry, and write BillerCallLog."""
+    result, _ = inquire_with_log(db, biller, input_fields, inquiry_id=inquiry_id, adapter=adapter)
+
+    return result
+
+
+def inquire_with_log(
+    db: Session,
+    biller: Biller,
+    input_fields: dict[str, str],
+    *,
+    inquiry_id: UUID | None = None,
+    adapter: BillerAdapter | None = None,
+) -> tuple[BillerResult, UUID]:
+    """Run an inquiry and return both the typed result and the BillerCallLog id."""
     resolved = adapter or build_adapter(biller.adapter_key, biller.config, biller.timeout_seconds)
 
-    return _call(
+    return _call_logged(
         db,
         biller,
         "INQUIRY",
@@ -55,6 +69,15 @@ def inquire(
         lambda: resolved.inquire(input_fields),
         inquiry_id=inquiry_id,
     )
+
+
+def attach_inquiry(db: Session, call_log_id: UUID, inquiry_id: UUID) -> None:
+    """Link an already-recorded inquiry call log to the inquiry row created from it."""
+    row = db.get(BillerCallLog, call_log_id)
+
+    if row is not None and row.inquiry_id is None:
+        row.inquiry_id = inquiry_id
+        db.flush()
 
 
 def pay(
@@ -115,6 +138,29 @@ def _call(
     payment_id: UUID | None = None,
     inquiry_id: UUID | None = None,
 ) -> BillerResult:
+    result, _ = _call_logged(
+        db,
+        biller,
+        operation,
+        request_payload,
+        call,
+        payment_id=payment_id,
+        inquiry_id=inquiry_id,
+    )
+
+    return result
+
+
+def _call_logged(
+    db: Session,
+    biller: Biller,
+    operation: str,
+    request_payload: dict[str, Any],
+    call: Callable[[], BillerResult],
+    *,
+    payment_id: UUID | None = None,
+    inquiry_id: UUID | None = None,
+) -> tuple[BillerResult, UUID]:
     started = monotonic()
 
     try:
@@ -137,30 +183,30 @@ def _call(
 
     http_status = result.details.get("http_status")
 
-    db.add(
-        BillerCallLog(
-            biller_id=biller.id,
-            payment_id=payment_id,
-            inquiry_id=inquiry_id,
-            operation=operation,
-            request_body=json.dumps(request_payload, default=str),
-            response_body=json.dumps(
-                {
-                    "biller_reference": result.biller_reference,
-                    "raw_code": result.raw_code,
-                    "details": result.details,
-                    "outcome": outcome,
-                },
-                default=str,
-            ),
-            outcome=outcome,
-            http_status=http_status if isinstance(http_status, int) else None,
-            duration_ms=duration,
-        )
+    log = BillerCallLog(
+        biller_id=biller.id,
+        payment_id=payment_id,
+        inquiry_id=inquiry_id,
+        operation=operation,
+        request_body=json.dumps(request_payload, default=str),
+        response_body=json.dumps(
+            {
+                "biller_reference": result.biller_reference,
+                "raw_code": result.raw_code,
+                "details": result.details,
+                "outcome": outcome,
+            },
+            default=str,
+        ),
+        outcome=outcome,
+        http_status=http_status if isinstance(http_status, int) else None,
+        duration_ms=duration,
     )
+
+    db.add(log)
     db.flush()
 
-    return result
+    return result, log.id
 
 
 def resolve_callback_biller(db: Session, adapter_key: str, reference: str) -> Biller | None:

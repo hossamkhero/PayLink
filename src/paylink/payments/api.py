@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, ConfigDict
 
-from paylink.payments import service
+from paylink.payments import service, states
 from paylink.payments.models import Payment
 from paylink.shared.auth import CurrentUser, CurrentUserDep, require_role
 from paylink.shared.db import DB
@@ -173,6 +173,9 @@ def confirm_payment(
     inquiry = service.inquiry_for(db, body.inquiry_id, user.id)
     payment = service.pay(db, inquiry, idempotency_key, user.actor)
 
+    if payment.status == states.PaymentStatus.FUNDS_HELD.value:
+        payment = service.send(db, payment)
+
     return PaymentView.model_validate(payment)
 
 
@@ -209,3 +212,12 @@ def read_trace(
         biller_callbacks=[BillerCallbackView.model_validate(row) for row in trace.biller_callbacks],
         notifications=[NotificationView.model_validate(row) for row in trace.notifications],
     )
+
+
+@router.post("/admin/payments/retry-unknown")
+def retry_unknown_payments(
+    _user: Annotated[CurrentUser, Depends(require_role("ADMIN", "SUPPORT", "FINANCE"))],
+    db: DB,
+) -> list[PaymentView]:
+    """Trigger the due retry pass for UNKNOWN payments (FR-13, BR-10)."""
+    return [PaymentView.model_validate(row) for row in service.retry_due_unknown(db)]

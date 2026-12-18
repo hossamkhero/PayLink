@@ -16,13 +16,38 @@ from sqlalchemy.orm import Session
 
 from paylink.accounts import service as accounts
 from paylink.accounts.models import AccountHolder, LedgerEntry
+from paylink.integrations import registry
+from paylink.integrations.base import BillerAccepted, BillerAdapter, PayRequest
 from paylink.payments.models import Inquiry, Payment
-from paylink.payments.service import transition
-from paylink.payments.states import PaymentEvent
 
 AMOUNT = Decimal("350.00")
 FEE = Decimal("2.50")
 TOTAL = Decimal("352.50")
+
+
+class _AcceptingElectroCo(BillerAdapter):
+    def inquire(self, input_fields):
+        raise NotImplementedError
+
+    def pay(self, request: PayRequest):
+        return BillerAccepted(biller_reference=f"EC-{request.reference}")
+
+    def check_status(self, reference: str):
+        raise NotImplementedError
+
+
+@pytest.fixture(autouse=True)
+def _stub_electroco():
+    registry.load_adapters()
+    previous = registry.ADAPTERS.get("electroco")
+    registry.ADAPTERS["electroco"] = _AcceptingElectroCo
+
+    yield
+
+    if previous is None:
+        registry.ADAPTERS.pop("electroco", None)
+    else:
+        registry.ADAPTERS["electroco"] = previous
 
 
 def submit(client: TestClient, inquiry: Inquiry, key: str = "one-tap-123"):
@@ -60,19 +85,18 @@ def test_confirming_an_inquiry_holds_the_total(
 
     body = response.json()
 
-    assert body["status"] == "FUNDS_HELD"
+    assert body["status"] == "COMPLETED"
     assert Decimal(body["amount"]) == AMOUNT
     assert Decimal(body["service_fee"]) == FEE
     assert Decimal(body["total"]) == TOTAL
     assert body["inquiry_id"] == str(inquiry.id)
 
-    [entry] = entries_for(db, UUID(body["id"]))
-
-    assert entry.entry_type == "HOLD"
-    assert entry.held_delta == TOTAL
-
     wallet = accounts.wallet_of(db, sara.id).id
-    assert accounts.balance(db, wallet).held == TOTAL
+    wallet_entries = [e for e in entries_for(db, UUID(body["id"])) if e.wallet_id == wallet]
+
+    assert [e.entry_type for e in wallet_entries] == ["HOLD", "CHARGE"]
+    assert accounts.balance(db, wallet).held == Decimal("0.00")
+    assert accounts.balance(db, wallet).available == Decimal("147.50")
 
 
 def test_the_same_key_charges_once(
@@ -91,9 +115,11 @@ def test_the_same_key_charges_once(
     payment_id = UUID(first.json()["id"])
 
     assert payments_of(db, sara) == 1
-    assert len(entries_for(db, payment_id)) == 1
 
     wallet = accounts.wallet_of(db, sara.id).id
+    wallet_entries = [e for e in entries_for(db, payment_id) if e.wallet_id == wallet]
+
+    assert [e.entry_type for e in wallet_entries] == ["HOLD", "CHARGE"]
     assert accounts.balance(db, wallet).available == Decimal("147.50")
 
 
@@ -111,10 +137,12 @@ def test_a_different_key_cannot_pay_the_same_inquiry_twice(
     assert second.status_code == 409
     assert second.json()["error"]["code"] == "INQUIRY_ALREADY_PAID"
     assert payments_of(db, sara) == 1
-    assert len(entries_for(db, UUID(first.json()["id"]))) == 1
 
     wallet = accounts.wallet_of(db, sara.id).id
-    assert accounts.balance(db, wallet).held == TOTAL
+    wallet_entries = [e for e in entries_for(db, UUID(first.json()["id"])) if e.wallet_id == wallet]
+
+    assert [e.entry_type for e in wallet_entries] == ["HOLD", "CHARGE"]
+    assert accounts.balance(db, wallet).held == Decimal("0.00")
 
 
 def test_the_database_refuses_a_second_payment_for_one_inquiry(
@@ -218,14 +246,11 @@ def test_a_replay_returns_the_current_status(
     inquiry = make_inquiry(sara)
 
     first = submit(sara_client, inquiry)
-    payment = db.get(Payment, UUID(first.json()["id"]))
-    transition(db, payment, PaymentEvent.SENT_TO_BILLER)
-
     second = submit(sara_client, inquiry)
 
     assert second.status_code == 201
     assert second.json()["id"] == first.json()["id"]
-    assert second.json()["status"] == "SENT_TO_BILLER"
+    assert second.json()["status"] == "COMPLETED"
 
 
 def test_a_replay_survives_the_inquiry_expiring(

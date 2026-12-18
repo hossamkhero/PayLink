@@ -12,6 +12,7 @@ from paylink.integrations import service as integrations
 from paylink.integrations.base import BillerAccepted, BillerAdapter, BillerResult, PayRequest
 from paylink.integrations.models import BillerCallbackLog, BillerCallLog
 from paylink.payments.models import Payment
+from paylink.shared.audit import SYSTEM
 
 
 class StubAdapter(BillerAdapter):
@@ -49,6 +50,14 @@ def _make_topup_payment(db: Session, sara, make_biller, make_biller_service) -> 
 
     db.add(payment)
     db.flush()
+    accounts.hold(
+        db,
+        payment.wallet_id,
+        payment.total,
+        actor=SYSTEM,
+        payment_id=payment.id,
+        correlation_id=payment.correlation_id,
+    )
 
     return payment
 
@@ -85,8 +94,9 @@ def test_unknown_callback_is_logged_as_ignored_and_not_duplicate(
 
 
 def test_duplicate_callback_is_recorded_once_as_applied_and_once_as_duplicate(
-    client: TestClient, db: Session, sara, make_biller, make_biller_service
+    client: TestClient, db: Session, sara, fund, make_biller, make_biller_service
 ) -> None:
+    fund(sara, "100.00")
     payment = _make_topup_payment(db, sara, make_biller, make_biller_service)
     payload = {
         "reference": payment.reference,
@@ -112,6 +122,12 @@ def test_duplicate_callback_is_recorded_once_as_applied_and_once_as_duplicate(
     ).all()
 
     assert [row.processing_result for row in rows] == ["APPLIED", "IGNORED_DUPLICATE"]
+
+    db.refresh(payment)
+
+    assert payment.status == "COMPLETED"
+    bal = accounts.balance(db, payment.wallet_id)
+    assert (bal.available, bal.held) == (Decimal("49.00"), Decimal("0.00"))
 
 
 def test_callback_history_requires_support_or_admin_role(

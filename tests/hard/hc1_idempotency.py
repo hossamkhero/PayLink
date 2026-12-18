@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
@@ -23,6 +24,8 @@ from paylink.accounts import service as accounts
 from paylink.accounts.models import AccountHolder, LedgerEntry
 from paylink.catalog.models import Biller, BillerService
 from paylink.fees.models import FeeRule
+from paylink.integrations import registry
+from paylink.integrations.base import BillerAccepted, BillerAdapter, PayRequest
 from paylink.payments import service as payments
 from paylink.payments.models import Inquiry, Payment
 from paylink.shared.audit import SYSTEM, Actor
@@ -32,6 +35,31 @@ KEY = "one-tap-123"
 AMOUNT = Decimal("350.00")
 FEE = Decimal("2.50")
 TOTAL = Decimal("352.50")
+
+
+class _AcceptingElectroCo(BillerAdapter):
+    def inquire(self, input_fields):
+        raise NotImplementedError
+
+    def pay(self, request: PayRequest):
+        return BillerAccepted(biller_reference=f"EC-{request.reference}")
+
+    def check_status(self, reference: str):
+        raise NotImplementedError
+
+
+@pytest.fixture(autouse=True)
+def _stub_electroco():
+    registry.load_adapters()
+    previous = registry.ADAPTERS.get("electroco")
+    registry.ADAPTERS["electroco"] = _AcceptingElectroCo
+
+    yield
+
+    if previous is None:
+        registry.ADAPTERS.pop("electroco", None)
+    else:
+        registry.ADAPTERS["electroco"] = previous
 
 
 def submit(client: TestClient, inquiry: Inquiry, key: str = KEY):
@@ -66,22 +94,21 @@ def test_the_same_key_twice_charges_once(
 
     assert first.status_code == second.status_code == 201
     assert first.json()["id"] == second.json()["id"]
-    assert first.json()["status"] == second.json()["status"] == "FUNDS_HELD"
+    assert first.json()["status"] == second.json()["status"] == "COMPLETED"
 
     payment_id = UUID(first.json()["id"])
 
     assert payments_of(db, sara) == 1
 
-    [entry] = entries_for(db, payment_id)
-
-    assert entry.entry_type == "HOLD"
-    assert entry.held_delta == TOTAL
-
     wallet = accounts.wallet_of(db, sara.id).id
+    wallet_entries = [e for e in entries_for(db, payment_id) if e.wallet_id == wallet]
+
+    assert [e.entry_type for e in wallet_entries] == ["HOLD", "CHARGE"]
+
     balance = accounts.balance(db, wallet)
 
     assert balance.available == Decimal("147.50")
-    assert balance.held == TOTAL
+    assert balance.held == Decimal("0.00")
 
 
 def test_the_same_key_while_the_first_is_in_flight_charges_once(engine: Engine) -> None:
@@ -171,10 +198,10 @@ def test_a_different_key_cannot_charge_the_same_inquiry_twice(
 
     assert payments_of(db, sara) == 1
 
-    [entry] = entries_for(db, UUID(first.json()["id"]))
+    wallet = accounts.wallet_of(db, sara.id).id
+    wallet_entries = [e for e in entries_for(db, UUID(first.json()["id"])) if e.wallet_id == wallet]
 
-    assert entry.entry_type == "HOLD"
-    assert entry.held_delta == TOTAL
+    assert [e.entry_type for e in wallet_entries] == ["HOLD", "CHARGE"]
 
 
 def test_a_new_key_with_a_new_inquiry_is_a_second_payment(

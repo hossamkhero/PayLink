@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from paylink.integrations import service
 from paylink.integrations.models import BillerCallbackLog
+from paylink.payments import service as payments
 from paylink.payments.models import Payment
 from paylink.shared.auth import require_role
 from paylink.shared.db import DB
@@ -40,7 +41,7 @@ def topupnet_callback(body: TopUpNetCallback, db: DB) -> CallbackView:
     if biller is None:
         raise HTTPException(status_code=503, detail="TopUpNet is not configured.")
 
-    row, _ = service.record_callback(
+    row, claimed = service.record_callback(
         db,
         biller,
         reference=body.reference,
@@ -49,6 +50,15 @@ def topupnet_callback(body: TopUpNetCallback, db: DB) -> CallbackView:
         event_id=body.eventId,
         payload=body.model_dump(),
     )
+
+    if claimed:
+        outcome = payments.apply_callback(db, row)
+
+        if outcome.payment is not None and row.payment_id is None:
+            row.payment_id = outcome.payment.id
+
+        row.processing_result = outcome.note
+        db.flush()
 
     return CallbackView(
         accepted=True,

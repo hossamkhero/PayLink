@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from paylink.accounts import service as accounts
 from paylink.catalog.models import BillerService
+from paylink.integrations import registry
 from paylink.integrations.base import (
     BillerAccepted,
     BillerAdapter,
@@ -210,6 +211,7 @@ class FakeElectroCo(BillerAdapter):
 @pytest.fixture
 def fake_adapter():
     """Register FakeElectroCo for the catalog's adapter_key and take it out again."""
+    registry.load_adapters()
     previous = ADAPTERS.get("electroco")
     ADAPTERS["electroco"] = FakeElectroCo
     FakeElectroCo.seen = None

@@ -11,10 +11,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from paylink.accounts import service as accounts
+from paylink.accounts.models import AccountHolder
 from paylink.catalog import service as catalog
 from paylink.catalog.models import Biller, BillerService
 from paylink.fees import service as fees
 from paylink.fraud import service as fraud
+from paylink.integrations import service as integrations
 from paylink.integrations.base import (
     BillerAccepted,
     BillerError,
@@ -25,7 +27,6 @@ from paylink.integrations.base import (
     PayRequest,
 )
 from paylink.integrations.models import BillerCallbackLog, BillerCallLog
-from paylink.integrations.registry import build_adapter
 from paylink.notifications.models import Notification
 from paylink.payments import states
 from paylink.payments.models import IdempotencyRecord, Inquiry, Payment, PaymentStateHistory
@@ -38,6 +39,7 @@ from paylink.shared.errors import (
     NotFound,
     Unprocessable,
 )
+from paylink.shared.money import ZERO
 
 
 def submit_payment(
@@ -208,26 +210,13 @@ def trace(db: Session, reference: str) -> PaymentTrace:
 BillerInquiry = Callable[[Biller, dict[str, str]], BillerResult]
 
 
-def ask_biller(biller: Biller, input_fields: dict[str, str]) -> BillerResult:
-    """What the biller says is owed for these input fields.
-
-    This is the seam where `integrations.service.inquire` plugs in; that wrapper also writes the
-    `BillerCallLog`. Until it lands, payments builds the adapter from the registry itself: the
-    adapter is still the only code that knows the biller's protocol, and payments still writes no
-    integration table (STRUCTURE.md).
-    """
-    adapter = build_adapter(biller.adapter_key, biller.config, biller.timeout_seconds)
-
-    return adapter.inquire(input_fields)
-
-
 def create_inquiry(
     db: Session,
     account_holder_id: UUID,
     biller_service_id: UUID,
     input_fields: dict[str, str],
     *,
-    ask: BillerInquiry = ask_biller,
+    ask: BillerInquiry | None = None,
 ) -> Inquiry:
     """Ask the biller what is owed, price it, and store the preview (US-09, FR-8).
 
@@ -245,7 +234,14 @@ def create_inquiry(
         )
 
     biller = catalog.get_biller(db, service.biller_id)
-    amount_due = amount_owed(ask(biller, input_fields))
+    call_log_id: UUID | None = None
+
+    if ask is None:
+        result, call_log_id = integrations.inquire_with_log(db, biller, input_fields)
+    else:
+        result = ask(biller, input_fields)
+
+    amount_due = amount_owed(result)
     quote = fees.quote(db, service, amount_due)
 
     inquiry = Inquiry(
@@ -262,6 +258,9 @@ def create_inquiry(
 
     db.add(inquiry)
     db.flush()
+
+    if call_log_id is not None:
+        integrations.attach_inquiry(db, call_log_id, inquiry.id)
 
     return inquiry
 
@@ -281,6 +280,7 @@ def amount_owed(result: BillerResult) -> Decimal:
             raise BadGateway("The biller is not answering right now.", code="BILLER_UNAVAILABLE")
         case _:
             raise BadGateway("The biller gave no usable answer.", code="BILLER_UNAVAILABLE")
+
 
 def inquiry_for(db: Session, inquiry_id: UUID, account_holder_id: UUID) -> Inquiry:
     """The caller's inquiry. Another customer's inquiry is reported as not found."""
@@ -504,7 +504,45 @@ def complete(db: Session, payment: Payment) -> None:
         correlation_id=payment.correlation_id,
     )
 
+    commission_rate = None
+    commission_amount = None
+
+    if payment.initiated_by_agent_id is not None:
+        agent = db.get(AccountHolder, payment.initiated_by_agent_id)
+
+        if agent is not None:
+            comm = fees.commission(db, agent, payment.service_fee)
+            commission_rate = comm.rate
+            commission_amount = comm.amount
+
+            if comm.amount > ZERO:
+                agent_wallet = accounts.wallet_of(db, agent.id)
+                accounts.post(
+                    db,
+                    [
+                        accounts.Movement(
+                            fee_income.id, "COMMISSION", available_delta=-comm.amount
+                        ),
+                        accounts.Movement(
+                            agent_wallet.id, "COMMISSION", available_delta=comm.amount
+                        ),
+                    ],
+                    reason_code="AGENT_COMMISSION",
+                    actor=SYSTEM,
+                    payment_id=payment.id,
+                    correlation_id=payment.correlation_id,
+                )
+
     transition(db, payment, states.PaymentEvent.CONFIRMED)
+
+    # Clear retry schedule and record commission after transition() refreshes the row.
+    payment.next_retry_at = None
+
+    if commission_rate is not None:
+        payment.commission_rate = commission_rate
+        payment.commission_amount = commission_amount
+
+    db.flush()
 
 
 def refund(db: Session, payment: Payment, reason: str | None = None) -> None:
@@ -513,6 +551,7 @@ def refund(db: Session, payment: Payment, reason: str | None = None) -> None:
 
     # After transition(): its refresh would drop a value set before the lock.
     payment.failure_reason = reason
+    payment.next_retry_at = None
     db.flush()
 
     accounts.release(
@@ -542,15 +581,8 @@ def send_to_biller(
     *,
     payment_id: UUID | None = None,
 ) -> BillerResult:
-    """Hand the payment to the biller's adapter.
-
-    The seam is `integrations.service.pay`, which takes the same arguments and also writes the
-    `BillerCallLog`. Until it exists, payments builds the adapter from the registry, exactly as
-    `ask_biller` does: one function, one call site, and no integration table written here.
-    """
-    adapter = build_adapter(biller.adapter_key, biller.config, biller.timeout_seconds)
-
-    return adapter.pay(request)
+    """Hand the payment to integrations.service.pay, which logs BillerCallLog."""
+    return integrations.pay(db, biller, request, payment_id=payment_id)
 
 
 def send(
@@ -582,6 +614,7 @@ def send(
         reference=payment.reference,
         amount=payment.amount,
         input_fields=payment.input_fields,
+        callback_url=biller.config.get("callback_url"),
     )
 
     transition(db, payment, states.PaymentEvent.SENT_TO_BILLER)
@@ -606,7 +639,103 @@ def apply_answer(db: Session, payment: Payment, result: BillerResult) -> Payment
         db.flush()
     else:
         # BillerTimedOut, BillerError, or an answer we do not understand: we do not know whether
-        # the biller took the money, so the payment waits in UNKNOWN (BR-9).
+        # the biller took the money, so the payment waits in UNKNOWN (BR-9, BR-10).
         transition(db, payment, states.PaymentEvent.TIMED_OUT)
 
+        schedule = get_settings().unknown_retry_minutes
+        payment.next_retry_at = (
+            datetime.now(UTC) + timedelta(minutes=schedule[0]) if schedule else None
+        )
+        db.flush()
+
     return payment
+
+
+BillerStatusCheck = Callable[..., BillerResult]
+
+
+def check_biller_status(
+    db: Session,
+    biller: Biller,
+    reference: str,
+    *,
+    payment_id: UUID | None = None,
+) -> BillerResult:
+    """Re-query a biller for an UNKNOWN payment through integrations.service."""
+    return integrations.check_status(db, biller, reference, payment_id=payment_id)
+
+
+def retry_unknown(
+    db: Session,
+    payment: Payment,
+    *,
+    check: BillerStatusCheck = check_biller_status,
+    now: datetime | None = None,
+) -> Payment:
+    """Re-query one UNKNOWN payment on the +1/+5/+15 minute schedule (FR-13, BR-10, BR-17).
+
+    Never auto-refunds on timeout, pending, or error. Once all retries are spent, next_retry_at is
+    cleared and the payment waits for reconciliation.
+    """
+    if payment.status != states.PaymentStatus.UNKNOWN.value:
+        raise Conflict(
+            "Only UNKNOWN payments can be retried.",
+            code="PAYMENT_NOT_UNKNOWN",
+            details={"status": payment.status},
+        )
+
+    schedule = get_settings().unknown_retry_minutes
+    # attempt_count includes the initial send(), so subtract 1 to count completed retries.
+    retries_done = max(payment.attempt_count - 1, 0)
+
+    if retries_done >= len(schedule):
+        payment.next_retry_at = None
+        db.flush()
+
+        return payment
+
+    service = catalog.get_service(db, payment.biller_service_id)
+    biller = catalog.get_biller(db, service.biller_id)
+    result = check(db, biller, payment.reference, payment_id=payment.id)
+
+    payment.attempt_count += 1
+    db.flush()
+
+    if isinstance(result, BillerAccepted):
+        payment.biller_reference = result.biller_reference or payment.biller_reference
+        db.flush()
+        complete(db, payment)
+    elif isinstance(result, BillerRefused):
+        refund(db, payment, result.reason)
+    else:
+        current = now or datetime.now(UTC)
+        next_index = retries_done + 1
+        payment.next_retry_at = (
+            current + timedelta(minutes=schedule[next_index])
+            if next_index < len(schedule)
+            else None
+        )
+        db.flush()
+
+    return payment
+
+
+def retry_due_unknown(
+    db: Session,
+    *,
+    check: BillerStatusCheck = check_biller_status,
+    now: datetime | None = None,
+) -> list[Payment]:
+    """Retry every UNKNOWN payment whose next_retry_at has arrived (BR-10)."""
+    current = now or datetime.now(UTC)
+    due = db.scalars(
+        select(Payment)
+        .where(
+            Payment.status == states.PaymentStatus.UNKNOWN.value,
+            Payment.next_retry_at.is_not(None),
+            Payment.next_retry_at <= current,
+        )
+        .order_by(Payment.next_retry_at, Payment.id)
+    ).all()
+
+    return [retry_unknown(db, payment, check=check, now=current) for payment in due]
