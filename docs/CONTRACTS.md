@@ -8,14 +8,15 @@ owner's yes before code depends on them.
 
 | Type | Where | Notes |
 |---|---|---|
-| `PaymentStatus`, `PaymentEvent`, `TRANSITIONS`, `IllegalTransition` | `payments/states.py` (FR-11 branch) | The life cycle in `RULES.md`; no other transitions exist |
+| `PaymentStatus`, `PaymentEvent`, `TRANSITIONS`, `IllegalTransition` | `payments/states.py` | The life cycle in `RULES.md`; no other transitions exist |
 | `BillerAdapter`, `PayRequest`, `BillerAccepted`, `BillerRefused`, `BillerTimedOut`, `BillerPending`, `BillerError` | `integrations/base.py` | Everything outside `integrations/` sees only these |
-| `build_adapter(adapter_key, config, timeout_seconds)` | `integrations/registry.py` | Factory keyed by the biller's `adapter_key` |
-| `Movement`, `open_wallet`, `post`, `hold`, `release`, `capture`, `balance` | `accounts/service.py` | Holds and ledger postings already work |
+| `build_adapter(adapter_key, config, timeout_seconds)` | `integrations/registry.py` | Factory keyed by the biller's `adapter_key`; stays internal to `integrations/` |
+| `Movement`, `open_wallet`, `post`, `hold`, `release`, `capture`, `balance`, `biller_wallet` | `accounts/service.py` | Holds, ledger postings and biller payable wallets |
 | `Actor`, `SYSTEM`, `record_money`, `record_admin` | `shared/audit.py` | Every money movement writes a MONEY row |
+| `DomainEvent`, `EventBus`, `InMemoryEventBus`, `RedisEventBus`, `publish` | `shared/events.py` | Publishes after commit (Redis Streams) or synchronously in-process (tests) |
 | `CurrentUserDep`, `require_role` | `shared/auth.py` | Roles: `CUSTOMER`, `AGENT`, `ADMIN`, `SUPPORT`, `RISK`, `FINANCE` |
-| `submit_payment(db, holder_id, key, create_payment)` | `payments/service.py` (FR-10 branch) | One payment per `(holder, key)`, safe under a race |
-| `check(db, payment)`, `lock_account(db, holder_id)` | `fraud/service.py` (FR-18 branch) | The refusal chain in `RULES.md`. Lock the account before inserting the payment, or the foreign-key locks deadlock |
+| `submit_payment(db, holder_id, key, create_payment)` | `payments/service.py` | One payment per `(holder, key)`, safe under a race |
+| `check(db, payment)`, `lock_account(db, holder_id)` | `fraud/service.py` | The refusal chain in `RULES.md`. Lock the account before inserting the payment, or the foreign-key locks deadlock |
 | `list_active`, `browse`, `get_biller`, `get_service`, `get_payable_service` | `catalog/service.py` | See "Catalog and fees, as built" below |
 | `quote(db, service, amount, *, at=None) -> FeeQuote`, `commission(db, agent, service_fee) -> Commission` | `fees/service.py` | See "Catalog and fees, as built" below |
 
@@ -29,12 +30,13 @@ owner's yes before code depends on them.
 | `catalog.service` | `get_payable_service(db, service_id) -> BillerService` | Amira, **ready** | Starting a new inquiry or payment: refuses a disabled biller or service |
 | `fees.service` | `quote(db, service, amount) -> FeeQuote` | Amira, **ready** | `service_fee`, `total`, `fee_rule_id`, `promotion_id`, `snapshot` |
 | `fees.service` | `commission(db, agent, service_fee) -> Commission` | Amira, **ready** | BR-7, 40% of the fee to the agent's wallet |
-| `integrations` | `build_adapter(adapter_key, config, timeout_seconds)` | Youssef | One adapter per biller |
-| `integrations.service` | `inquire(db, biller, input_fields, *, inquiry_id) -> BillerResult` | Youssef | Build the adapter, time the call and write `BillerCallLog` (FR-8) |
-| `integrations.service` | `pay(db, biller, request, *, payment_id) -> BillerResult` | Youssef | Same for a payment call (FR-9) |
-| `integrations.service` | `check_status(db, biller, reference, *, payment_id) -> BillerResult` | Youssef | Re-query an `UNKNOWN` payment (FR-13, BR-10) |
-| `payments.service` | `apply_callback(db, callback_log) -> Payment` | Mohamed | Apply an already-logged callback exactly once (FR-14) |
-| `notifications.service` | `queue_payment_result(db, payment, status) -> Sequence[Notification]` | Hossam | SMS and push on COMPLETED and FAILED |
+| `integrations.service` | `inquire(db, biller, input_fields, *, inquiry_id=None, adapter=None) -> BillerResult` | Youssef, **ready** | Build the adapter (unless supplied), time the call and write `BillerCallLog` (FR-8) |
+| `integrations.service` | `inquire_with_log(db, biller, input_fields, *, inquiry_id=None, adapter=None) -> tuple[BillerResult, UUID]` | Youssef, **ready** | Same, returning the log id so `create_inquiry` can link it with `attach_inquiry` |
+| `integrations.service` | `pay(db, biller, request, *, payment_id=None, adapter=None) -> BillerResult` | Youssef, **ready** | Same for a payment call (FR-9) |
+| `integrations.service` | `check_status(db, biller, reference, *, payment_id=None, adapter=None) -> BillerResult` | Youssef, **ready** | Re-query an `UNKNOWN` payment (FR-13, BR-10) |
+| `payments.service` | `apply_callback(db, callback_log) -> CallbackOutcome` | Mohamed, **ready** | Apply an already-logged callback exactly once (FR-14) |
+| `payments.service` | `complete(db, payment)`, `refund(db, payment, reason=None)` | Mohamed, **ready** | Settle an accepted/refused payment from a direct answer or a callback |
+| `notifications.service` | `queue_payment_result(db, payment, status, *, reason=None) -> Sequence[Notification]` | Hossam, **ready** | SMS and push on COMPLETED and FAILED; `handle_payment_event` consumes `payment.completed`/`payment.failed` in Redis mode |
 | `accounts.service` | `hold`, `release`, `capture`, `biller_wallet` | existing | The money side of steps 5 and 7; `biller_wallet` opens a biller's payable wallet on first use |
 
 `FeeQuote` should carry: `service_fee`, `total`, `fee_rule_id`, `promotion_id`, `snapshot` (everything
@@ -106,18 +108,21 @@ before and after, and the optional `reason` text the admin sent. An edit that ch
 |---|---|---|
 | `submit_payment(db, holder_id, key, create_payment)` | FR-10, ready | The caller builds the payment; this claims the key |
 | `pay(db, inquiry, key, actor)` | FR-10/FR-18, ready | Builds from the inquiry, runs the fraud chain, holds the total on success (`FUNDS_HELD`). A refusal returns a `REJECTED` payment with `rejection_reason`, not an HTTP error. An inquiry is paid once (`INQUIRY_ALREADY_PAID`); rejected attempts do not count. It stops at `FUNDS_HELD`; `send` calls the biller |
-| `send(db, payment, *, deliver=send_to_biller)` | FR-9, ready | Only for `FUNDS_HELD` (else `409 PAYMENT_NOT_SENDABLE`). Moves to `SENT_TO_BILLER`, counts the attempt, sends the amount owed, then settles by the answer |
-| `send_to_biller(db, biller, request, *, payment_id)` | temporary | Builds the adapter from the registry and calls `pay`. Replaced by `integrations.service.pay`, which also writes `BillerCallLog` |
+| `send(db, payment, *, deliver=send_to_biller)` | FR-9, ready | Only for `FUNDS_HELD` (else `409 PAYMENT_NOT_SENDABLE`). Moves to `SENT_TO_BILLER`, counts the attempt, sends the amount owed, then settles by the answer via `apply_answer` |
+| `send_to_biller(db, biller, request, *, payment_id=None)` | FR-9, ready | Delegates to `integrations.service.pay`, which writes `BillerCallLog`; default `deliver` seam for tests |
+| `apply_answer(db, payment, result)` | FR-9, ready | `BillerAccepted → complete`, `BillerRefused → refund`, `BillerPending` stays `SENT_TO_BILLER`, timeout/error → `UNKNOWN` with the retry schedule |
 | `transition(db, payment, event)` | FR-11, ready | Locks the payment row, writes `payment_state_history` |
 | `by_reference(db, reference)` | ready | US-21, raises `PAYMENT_NOT_FOUND` |
 | `history(db, payment_id)` | ready | Transitions, oldest first |
 | `trace(db, reference)` | FR-20, ready | Payment + state history + biller calls/callbacks + notifications for support; reads the other modules' logs, never writes them |
 | `inquiry_for(db, inquiry_id, holder_id)` | ready | Another customer's inquiry is `INQUIRY_NOT_FOUND` |
-| `create_inquiry(db, holder_id, service_id, input_fields, *, ask=ask_biller)` | FR-8, ready | Validates the service's required fields, asks the biller, quotes the fee and stores the preview. `ask` is the seam for `integrations.service.inquire` |
-| `ask_biller(biller, input_fields)` | temporary | Builds the adapter from the registry and calls `inquire`. Replaced by `integrations.service.inquire`, which also writes `BillerCallLog` |
+| `create_inquiry(db, holder_id, service_id, input_fields, *, ask=None)` | FR-8, ready | Validates the service's required fields, asks the biller via `integrations.inquire_with_log` (linking the call log to the inquiry), quotes the fee and stores the preview. `ask` is an optional test seam |
+| `check_biller_status(db, biller, reference, *, payment_id=None)` | FR-13, ready | Delegates to `integrations.service.check_status` |
+| `retry_unknown(db, payment, *, check=check_biller_status, now=None)` | FR-13, ready | Re-queries one `UNKNOWN` payment on the +1/+5/+15 minute schedule; never auto-refunds; clears `next_retry_at` when spent |
+| `retry_due_unknown(db, *, check=check_biller_status, now=None)` | FR-13, ready | Retries every `UNKNOWN` payment whose `next_retry_at` is due; called by `payment-retry-worker` and `POST /admin/payments/retry-unknown` |
 | `apply_callback(db, callback_log)` | FR-14, ready | Applies a callback the endpoint already logged and claimed. Returns `CallbackOutcome(payment, note)`; settles the money and the state, writes no log |
 | `complete(db, payment)` | FR-14, ready | Capture the hold into the biller's payable wallet and fee income, then `COMPLETED` |
-| `refund(db, payment, reason)` | FR-14, ready | `FAILED → REFUNDED`, the hold back to available, no fee (BR-16) |
+| `refund(db, payment, reason=None)` | FR-14, ready | `FAILED → REFUNDED`, the hold back to available, no fee (BR-16) |
 
 ### What the biller's answer does to a payment
 
@@ -132,10 +137,10 @@ A broken call is treated as a timeout on purpose: the request may have reached t
 safe answer is "we do not know", not a refund. `send` requires `FUNDS_HELD`, so a retry of a
 payment already at the biller is a `409`, not a second charge.
 
-`POST /payments` still answers at `FUNDS_HELD` and does not call `send` yet: no biller in the
-catalog has an adapter, so every confirmation would fail with `UnknownAdapter`. The endpoint
-calls `send` on the same line that would call `integrations.service.pay`, and the FR-10/HC1
-tests move from "one HOLD" to "one HOLD and one CAPTURE" at the same time.
+`POST /payments` (and `POST /agent/payments`) calls `pay` and, when the result is `FUNDS_HELD`, calls
+`send` before returning the payment: the response reflects the biller's answer (`COMPLETED`,
+`REFUNDED`, `SENT_TO_BILLER` or `UNKNOWN`). A replay with the same `Idempotency-Key` returns the
+stored payment and its current status without calling `send` again.
 
 ### Callback results, and who writes them
 
@@ -160,19 +165,20 @@ and even if a second event id slips through, `apply_callback` sees a final payme
 `accounts.biller_wallet(db, biller_id)` opens a biller's payable wallet the first time a payment
 completes, because adding a biller does not create one.
 
-### Why payments builds the adapter itself, for now
+### How payments reaches a biller
 
-This is the one place outside `integrations/` that calls `build_adapter`, and it is temporary, not a
-new contract. Two rules still hold:
+`payments/` never calls `build_adapter` or writes `biller_call_log` itself. Three service calls cover
+every biller interaction:
 
-- **payments writes no integration table.** `ask_biller` returns the typed `BillerResult` and nothing
-  else; `biller_call_log` stays `integrations/`'s to write.
-- **it lives in one function, called from one place.** `create_inquiry` takes `ask` as a parameter,
-  so the swap to `integrations.service.inquire` is one line and the tests can keep passing a fake.
-
-`ask_biller` exists only because the wrapper that applies the timeout and writes the log is not
-written yet. When it lands, `ask_biller` delegates to it or disappears; it must not grow a second
-caller, a retry, or logging of its own.
+- **Inquiry:** `create_inquiry` calls `integrations.inquire_with_log`, then links the recorded call to
+  the new inquiry with `integrations.attach_inquiry`. Its optional `ask` parameter remains only as a
+  test seam.
+- **Payment:** `send` uses `send_to_biller`, which delegates to `integrations.pay`; the log row is
+  written by `integrations/` with `payment_id` attached.
+- **Status retry:** `check_biller_status` delegates to `integrations.check_status`; the retry schedule
+  is `Settings.unknown_retry_minutes` (+1, +5, +15 minutes) in `shared/config.py`. The schedule is
+  driven automatically by `payments/worker.py` (`payment-retry-worker` in compose) and can also be
+  triggered with `POST /admin/payments/retry-unknown`.
 
 HTTP shapes. All three are implemented, and the JSON is snake_case like the rest of the API:
 
@@ -288,8 +294,9 @@ payment call (linked by `payment_id`).
 - `payment.reference` is PayLink's public id. `payment.biller_reference` is the biller's id.
 - `Idempotency-Key` is scoped to the account holder, not global (US-11, BR-18).
 - TopUpNet calls `POST /callbacks/topupnet` with the PayLink `reference`, a status, the biller's
-  reference and an `eventId`. A repeated `eventId` is logged with `ignored_duplicate` and does not
-  change the payment; an unknown reference is logged and still returns `200` (US-15).
+  reference and an `eventId`. A repeated `eventId` is logged with `IGNORED_DUPLICATE` and does not
+  change the payment; an unknown reference is logged as `IGNORED_UNKNOWN_REFERENCE` and still returns
+  `200` (US-15).
 
 ## Reason codes
 

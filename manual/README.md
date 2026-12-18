@@ -35,5 +35,5 @@ hurl --test --variable host=http://localhost:8080 manual/*.hurl
 
 | File | Flow |
 |---|---|
-| `pay-a-bill.hurl` | Sara's payment from docs/RULES.md. Only login works so far; it lists the steps to add as their endpoints land. |
+| `pay-a-bill.hurl` | Sara's payment from `docs/RULES.md` end to end: login, wallet 500.00 → 147.50, ElectroCo inquiry (350.00 + 2.50 fee), payment to `COMPLETED`, idempotent replay, history and admin trace. |
 | `demo.md` | The 8-minute Phase 2 demo script: happy path, failed/refunded payment, support trace and deploy. |

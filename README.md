@@ -54,5 +54,6 @@ uv run ruff check . && uv run ruff format --check .
 - [docs/electroco-v2-change.md](docs/electroco-v2-change.md) — ElectroCo API v2 isolation & NetCo (HC8)
 - [docs/deployment.md](docs/deployment.md) & [docs/deployment-comparison.md](docs/deployment-comparison.md) — CI/CD, rollback & cloud comparison
 - [docs/nfr-results.md](docs/nfr-results.md) — NFR-1..NFR-6 verification & `k6` load-test results
-- [docs/prompt-log.md](docs/prompt-log.md) — AI prompt log (18 entries, 9 Phase 2 rejected/fixed)
+- [docs/prompt-log.md](docs/prompt-log.md) — AI prompt log, including the rejected and fixed Phase 2 attempts
+- [manual/README.md](manual/README.md) — Swagger/Hurl walkthrough and demo runbook
 - [docs/requirements.md](docs/requirements.md) & [docs/design/](docs/design/) — Phase 1 requirements & Mermaid diagrams
