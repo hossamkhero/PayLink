@@ -82,11 +82,11 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      # No minimum yet: --cov-fail-under=70 arrives in Phase 2 with the domain tests.
       - name: Run tests with coverage
         run: >
           uv run pytest
           --cov=paylink
+          --cov-fail-under=70
           --cov-report=term-missing
           --cov-report=xml
 
