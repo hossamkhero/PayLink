@@ -1,52 +1,58 @@
 # PayLink
 
-Bill-payment and wallet backend for Egyptian utility bills: electricity, water, mobile top-up, internet.
+Bill-payment and digital wallet backend for Egyptian utility bills (electricity, water, mobile top-up, and internet).
 
-Customers top up a digital wallet and pay bills through it; PayLink charges a service fee and pays commission to agents. The system's core obligation is correctness with money — every balance change is a ledger entry, and balances are derived, never overwritten.
+Customers top up an EGP wallet (simulated card or shop-agent cash-in), query live bills, and pay from the wallet. PayLink charges a configurable service fee and pays 40% commission to agents on completed agent-initiated payments. Every balance change is recorded as a balanced double-entry posting in `ledger_entry` with a 1-to-1 `MONEY` row in `audit_log`; balances (`available` and `held`) are derived, never overwritten.
 
+## Tech Stack
 
-## Tech stack
+- **API & Workers:** Python 3.12, FastAPI, SQLAlchemy 2, Alembic, `httpx`
+- **Database:** PostgreSQL 16 (26 tables, 8 migrations)
+- **Event Broker:** Redis 7 Streams (AOF) — backs `notification-worker` and `reconciliation-worker`
+- **Mock Billers:** ElectroCo (REST v2, HMAC-SHA256, piasters), AquaCo (SOAP/XML), TopUpNet (async REST + callback) — plus NetCo adapter (tiered fees, HC8)
+- **DevOps:** Docker Compose (9 services), GitHub Actions (`lint → test → build → deploy`)
 
-- Python 3 + FastAPI
-- PostgreSQL 16
-- Docker + docker compose
-- GitHub Actions
-
-## Quick start
+## Quick Start (Two Commands)
 
 ```bash
-git clone https://github.com/hossamkhero/PayLink && cd paylink
-docker compose up
+git clone https://github.com/hossamkhero/PayLink && cd PayLink
+docker compose up --build
 ```
 
-The app starts at http://localhost:8080. At Phase 1 it serves only GET /health, which returns {"status": "ok"}.
+- **API & OpenAPI docs (41 endpoints):** `http://localhost:8080/docs`
+- **Health check:** `http://localhost:8080/health`
 
-## Phase 2 work split
+Optional — seed demo users (`01000000001` Sara with `500.00` EGP, `admin@paylink.local`, `support@paylink.local`, password `paylink`):
 
-*Temporary: remove this section when Phase 2 is done.*
+```bash
+docker compose exec app python scripts/dev_seed.py
+```
 
-Read [AGENTS.md](AGENTS.md) first. The base layer (login, ledger, holds, audit, errors, `BillerAdapter`) is
-already built, so everyone starts from the same ground.
+## Deploy, Health Check & Rollback
 
-| Who | Modules | Stories (FR) | Hard-case tests |
-|---|---|---|---|
-| **Mohamed** | `payments/`, `fraud/` | US-09 inquiry (FR-8), US-10 pay (FR-9), US-11 idempotency (FR-10), US-12 state machine (FR-11), US-14 timeout and retries (FR-13), US-21 support search (FR-20), US-19 limits (FR-18), US-20 velocity (FR-19) | HC1, HC2, HC3, HC4, HC6 |
-| **Youssef** | `integrations/`, `mocks/` | US-16 three billers (FR-15), US-15 callback endpoint (FR-14). Three mock servers with Dockerfiles in compose, each able to time out, refuse, and send a callback twice on purpose | — |
-| **Amira** | `catalog/`, `fees/` | US-06 browse billers (FR-7), US-07 manage billers (FR-6), US-17 fees (FR-16), US-18 commission amount (FR-17) | — |
-| **Hossam** | `notifications/`, `reconciliation/` | US-22 SMS and push (FR-22), US-23 retry (FR-23), US-25 reconciliation (FR-26), US-08 new biller (NFR-4) | HC5, HC7, HC8 |
-| **Unassigned** | `accounts/` endpoints | US-01 register (FR-1), US-02 verify (FR-2), US-03 balance and history (FR-3), US-04 top-up (FR-4), US-24 audit (FR-25) | — |
+```bash
+bash scripts/deploy.sh    # tags paylink:previous, builds, starts stack, checks /health, auto-rolls back on failure
+bash scripts/rollback.sh  # restores paylink:previous and restarts app + all 3 workers
+```
 
-**Hand-offs**
-- Mohamed writes the HC2, HC3 and HC6 tests against Youssef's mocks, so the mocks' failure modes come
-  first.
-- Payments calls catalog and fees only through their `service.py`. Agree on those function signatures
-  early, with a stub, so nobody waits.
-- The brief needs red → green → cleanup commits for at least 3 features (FR-5 and FR-12 are already
-  done that way). Do the same for fees (Amira), the state machine (Mohamed), and notification retry
-  (Hossam).
+## Running Tests Locally
 
-## Repository layout
+Requires a running PostgreSQL 16 instance (override with `PAYLINK_TEST_DATABASE_URL`):
 
-See [docs/STRUCTURE.md](docs/STRUCTURE.md) for the folders and what each module owns.
+```bash
+uv run pytest --cov=paylink --cov-fail-under=70
+uv run ruff check . && uv run ruff format --check .
+```
 
-Money columns are DECIMAL(12,2) EGP in the database; conversion to piasters happens only inside the ElectroCo adapter.
+## Documentation
+
+- [docs/phase2-report.pdf](docs/phase2-report.pdf) — Phase 2 final report (source: [docs/phase2-report.typ](docs/phase2-report.typ))
+- [docs/STRUCTURE.md](docs/STRUCTURE.md) — module layout and ownership boundaries
+- [docs/adr/](docs/adr/) — Architecture Decision Records (style, communication, data ownership)
+- [docs/architecture-quality-analysis.md](docs/architecture-quality-analysis.md) — performance, availability, modifiability
+- [docs/design-patterns.md](docs/design-patterns.md) — 6 design patterns (5 required + Observer/Event Bus)
+- [docs/electroco-v2-change.md](docs/electroco-v2-change.md) — ElectroCo API v2 isolation & NetCo (HC8)
+- [docs/deployment.md](docs/deployment.md) & [docs/deployment-comparison.md](docs/deployment-comparison.md) — CI/CD, rollback & cloud comparison
+- [docs/nfr-results.md](docs/nfr-results.md) — NFR-1..NFR-6 verification & `k6` load-test results
+- [docs/prompt-log.md](docs/prompt-log.md) — AI prompt log (18 entries, 9 Phase 2 rejected/fixed)
+- [docs/requirements.md](docs/requirements.md) & [docs/design/](docs/design/) — Phase 1 requirements & Mermaid diagrams
