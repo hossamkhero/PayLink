@@ -2,15 +2,15 @@
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, ConfigDict
 
 from paylink.payments import service
 from paylink.payments.models import Payment
-from paylink.shared.auth import CurrentUser, CurrentUserDep
+from paylink.shared.auth import CurrentUser, CurrentUserDep, require_role
 from paylink.shared.db import DB
 from paylink.shared.errors import NotFound
 
@@ -59,6 +59,59 @@ class SubmitRequest(BaseModel):
     inquiry_id: UUID
 
 
+class BillerCallView(BaseModel):
+    """One attempt to talk to a biller, with the raw bodies support needs (US-21)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    operation: str
+    outcome: str
+    http_status: int | None
+    duration_ms: int | None
+    request_body: str
+    response_body: str | None
+    created_at: datetime
+
+
+class BillerCallbackView(BaseModel):
+    """One callback from a biller; duplicates stay in the log with their processing result."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    biller_reference: str
+    external_event_id: str | None
+    callback_status: str
+    dedupe_key: str
+    payload: dict[str, Any]
+    processing_result: str
+    received_at: datetime
+
+
+class NotificationView(BaseModel):
+    """One SMS or push message and where its delivery got to."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    channel: str
+    message: str
+    status: str
+    attempts: int
+    last_error: str | None
+    next_attempt_at: datetime | None
+    sent_at: datetime | None
+    created_at: datetime
+
+
+class PaymentTraceView(BaseModel):
+    """The support search result: the payment and every log around it (US-21, FR-20)."""
+
+    payment: PaymentView
+    state_history: list[TransitionView]
+    biller_calls: list[BillerCallView]
+    biller_callbacks: list[BillerCallbackView]
+    notifications: list[NotificationView]
+
+
 def visible(payment: Payment, user: CurrentUser) -> Payment:
     """The payment if this caller may read it.
 
@@ -104,3 +157,24 @@ def read_history(reference: str, user: CurrentUserDep, db: DB) -> list[Transitio
     payment = visible(service.by_reference(db, reference), user)
 
     return [TransitionView.model_validate(row) for row in service.history(db, payment.id)]
+
+
+@router.get("/payments/{reference}/trace")
+def read_trace(
+    reference: str,
+    _user: Annotated[CurrentUser, Depends(require_role("SUPPORT", "ADMIN", "FINANCE"))],
+    db: DB,
+) -> PaymentTraceView:
+    """Support searches by reference and gets the payment plus every log (US-21).
+
+    Customers already see their own payment and history; raw biller bodies are staff-only.
+    """
+    trace = service.trace(db, reference)
+
+    return PaymentTraceView(
+        payment=PaymentView.model_validate(trace.payment),
+        state_history=[TransitionView.model_validate(row) for row in trace.state_history],
+        biller_calls=[BillerCallView.model_validate(row) for row in trace.biller_calls],
+        biller_callbacks=[BillerCallbackView.model_validate(row) for row in trace.biller_callbacks],
+        notifications=[NotificationView.model_validate(row) for row in trace.notifications],
+    )
