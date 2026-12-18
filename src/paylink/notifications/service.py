@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from paylink.notifications.models import Notification
 from paylink.payments.models import Payment
+from paylink.shared import events
 from paylink.shared.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -61,22 +62,34 @@ def queue_payment_result(
     *,
     reason: str | None = None,
 ) -> list[Notification]:
-    """Queue one SMS and one push notification for a completed or failed payment (US-22)."""
-    message = format_message(payment, status, reason=reason)
-    rows = [
-        Notification(
-            payment_id=payment.id,
-            account_holder_id=payment.account_holder_id,
-            channel=channel,
-            message=message,
-            status="QUEUED",
-            attempts=0,
-        )
-        for channel in CHANNELS
-    ]
+    """Queue one SMS and one push notification for a completed or failed payment (US-22).
 
-    db.add_all(rows)
-    db.flush()
+    Idempotent per (payment_id, channel) so at-least-once broker retries never duplicate messages.
+    """
+    existing = db.scalars(select(Notification).where(Notification.payment_id == payment.id)).all()
+    existing_by_channel = {row.channel: row for row in existing}
+    message = format_message(payment, status, reason=reason)
+    rows: list[Notification] = []
+    created: list[Notification] = []
+
+    for channel in CHANNELS:
+        if channel in existing_by_channel:
+            rows.append(existing_by_channel[channel])
+        else:
+            row = Notification(
+                payment_id=payment.id,
+                account_holder_id=payment.account_holder_id,
+                channel=channel,
+                message=message,
+                status="QUEUED",
+                attempts=0,
+            )
+            created.append(row)
+            rows.append(row)
+
+    if created:
+        db.add_all(created)
+        db.flush()
 
     return rows
 
@@ -164,3 +177,30 @@ def list_for_holder(db: Session, account_holder_id: UUID) -> Sequence[Notificati
         .where(Notification.account_holder_id == account_holder_id)
         .order_by(Notification.created_at.desc(), Notification.id.desc())
     ).all()
+
+
+def handle_payment_event(db: Session, event: events.DomainEvent) -> None:
+    """Queue SMS and push rows in response to a payment.completed or payment.failed event."""
+    if event.event_type not in {events.PAYMENT_COMPLETED, events.PAYMENT_FAILED}:
+        return
+
+    payment_id = UUID(str(event.payload["payment_id"]))
+    payment = db.get(Payment, payment_id)
+
+    if payment is None:
+        logger.warning("notification_event_missing_payment payment_id=%s", payment_id)
+
+        return
+
+    status = "COMPLETED" if event.event_type == events.PAYMENT_COMPLETED else "FAILED"
+    reason = event.payload.get("reason")
+    queue_payment_result(db, payment, status, reason=reason)
+
+
+def register_handlers() -> None:
+    """Subscribe this module to payment outcome events."""
+    events.subscribe(events.PAYMENT_COMPLETED, handle_payment_event)
+    events.subscribe(events.PAYMENT_FAILED, handle_payment_event)
+
+
+register_handlers()

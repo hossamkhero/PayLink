@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from paylink.reconciliation import service
@@ -96,6 +96,45 @@ def create_run(
     report = service.run_reconciliation(
         db, body.biller_id, body.settlement_date, body.file_name, entries
     )
+
+    return _to_view(report)
+
+
+@router.post("/admin/reconciliation/runs/async", status_code=202)
+def enqueue_run(
+    body: RunRequest,
+    _user: Annotated[CurrentUser, Depends(require_role("FINANCE", "ADMIN"))],
+    db: DB,
+) -> ReconciliationReportView:
+    """Queue a reconciliation run onto the event bus for asynchronous worker execution."""
+    entries = [
+        service.SettlementInput(
+            biller_reference=row.biller_reference,
+            amount=row.amount,
+            settlement_status=row.settlement_status,
+        )
+        for row in body.rows
+    ]
+    run = service.request_reconciliation(
+        db, body.biller_id, body.settlement_date, body.file_name, entries
+    )
+
+    return _to_view(service.get_report(db, run.id))
+
+
+@router.post("/admin/reconciliation/runs/csv", status_code=201)
+async def upload_csv_run(
+    biller_id: UUID,
+    settlement_date: date,
+    request: Request,
+    _user: Annotated[CurrentUser, Depends(require_role("FINANCE", "ADMIN"))],
+    db: DB,
+    file_name: str = "settlement.csv",
+) -> ReconciliationReportView:
+    """Run reconciliation directly from a raw CSV settlement file body (FR-26)."""
+    body = (await request.body()).decode("utf-8")
+    entries = service.parse_settlement_csv(body)
+    report = service.run_reconciliation(db, biller_id, settlement_date, file_name, entries)
 
     return _to_view(report)
 

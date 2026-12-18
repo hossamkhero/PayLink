@@ -27,10 +27,10 @@ from paylink.integrations.base import (
     PayRequest,
 )
 from paylink.integrations.models import BillerCallbackLog, BillerCallLog
-from paylink.notifications import service as notifications
 from paylink.notifications.models import Notification
 from paylink.payments import states
 from paylink.payments.models import IdempotencyRecord, Inquiry, Payment, PaymentStateHistory
+from paylink.shared import events
 from paylink.shared.audit import SYSTEM, Actor
 from paylink.shared.config import get_settings
 from paylink.shared.errors import (
@@ -298,7 +298,14 @@ def inquiry_for(db: Session, inquiry_id: UUID, account_holder_id: UUID) -> Inqui
     return inquiry
 
 
-def pay(db: Session, inquiry: Inquiry, idempotency_key: str, actor: Actor) -> Payment:
+def pay(
+    db: Session,
+    inquiry: Inquiry,
+    idempotency_key: str,
+    actor: Actor,
+    *,
+    initiated_by_agent_id: UUID | None = None,
+) -> Payment:
     """Confirm an inquiry: one payment and one hold, from FUNDS_HELD (US-10, US-11).
 
     Everything the payment needs is already on the inquiry, so no amount comes from the client.
@@ -330,6 +337,8 @@ def pay(db: Session, inquiry: Inquiry, idempotency_key: str, actor: Actor) -> Pa
             reference=f"PL-{uuid4().hex[:10].upper()}",
             account_holder_id=inquiry.account_holder_id,
             wallet_id=wallet.id,
+            initiated_by_agent_id=initiated_by_agent_id,
+            agent_type="AGENT" if initiated_by_agent_id is not None else None,
             biller_service_id=inquiry.biller_service_id,
             inquiry_id=inquiry.id,
             input_fields=inquiry.input_fields,
@@ -544,7 +553,11 @@ def complete(db: Session, payment: Payment) -> None:
         payment.commission_amount = commission_amount
 
     db.flush()
-    notifications.queue_payment_result(db, payment, "COMPLETED")
+    events.publish(
+        db,
+        events.PAYMENT_COMPLETED,
+        {"payment_id": str(payment.id), "reference": payment.reference},
+    )
 
 
 def refund(db: Session, payment: Payment, reason: str | None = None) -> None:
@@ -566,7 +579,11 @@ def refund(db: Session, payment: Payment, reason: str | None = None) -> None:
     )
 
     transition(db, payment, states.PaymentEvent.HOLD_RELEASED)
-    notifications.queue_payment_result(db, payment, "FAILED", reason=reason)
+    events.publish(
+        db,
+        events.PAYMENT_FAILED,
+        {"payment_id": str(payment.id), "reference": payment.reference, "reason": reason},
+    )
 
 
 # Sending the payment to the biller (FR-9, US-10). The adapter call is integrations/'; what is

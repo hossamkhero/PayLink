@@ -15,6 +15,10 @@ class Settings(BaseSettings):
 
     environment: str = "local"
     database_url: str = "postgresql://paylink:paylink@localhost:5432/paylink"
+    redis_url: str | None = None
+    event_stream: str = "paylink:events"
+    worker_poll_seconds: float = 1.0
+    retry_poll_seconds: float = 10.0
 
     # Login (requirements §5 A-8).
     session_cookie: str = "paylink_session"

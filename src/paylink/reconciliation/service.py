@@ -1,9 +1,11 @@
 """Nightly reconciliation: match biller settlement files against PayLink payments (FR-26)."""
 
+import csv
+import io
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -13,8 +15,9 @@ from paylink.catalog import service as catalog
 from paylink.catalog.models import BillerService
 from paylink.payments.models import Payment
 from paylink.reconciliation.models import Discrepancy, ReconciliationRun, SettlementRow
+from paylink.shared import events
 from paylink.shared.audit import Actor, record_admin
-from paylink.shared.errors import NotFound
+from paylink.shared.errors import NotFound, Unprocessable
 from paylink.shared.money import money
 
 RECEIVED_STATUSES = {"RECEIVED", "PAID", "SETTLED", "COMPLETED", "SUCCESS"}
@@ -27,6 +30,45 @@ class SettlementInput:
     biller_reference: str
     amount: Decimal
     settlement_status: str = "RECEIVED"
+
+
+def parse_settlement_csv(csv_text: str) -> list[SettlementInput]:
+    """Parse a CSV settlement file with columns biller_reference, amount, settlement_status."""
+    reader = csv.DictReader(io.StringIO(csv_text.strip()))
+    fieldnames = {name.strip() for name in (reader.fieldnames or []) if name}
+
+    if not {"biller_reference", "amount"}.issubset(fieldnames):
+        raise Unprocessable(
+            "Settlement CSV must include biller_reference and amount headers.",
+            code="INVALID_SETTLEMENT_CSV",
+        )
+
+    entries: list[SettlementInput] = []
+
+    for line_no, raw in enumerate(reader, start=2):
+        ref = (raw.get("biller_reference") or "").strip()
+        raw_amount = (raw.get("amount") or "").strip()
+        status = (raw.get("settlement_status") or "RECEIVED").strip() or "RECEIVED"
+
+        if not ref or not raw_amount:
+            raise Unprocessable(
+                f"Row {line_no} is missing biller_reference or amount.",
+                code="INVALID_SETTLEMENT_CSV",
+            )
+
+        try:
+            amount = Decimal(raw_amount)
+        except InvalidOperation as error:
+            raise Unprocessable(
+                f"Row {line_no} has an invalid amount: {raw_amount!r}.",
+                code="INVALID_SETTLEMENT_CSV",
+            ) from error
+
+        entries.append(
+            SettlementInput(biller_reference=ref, amount=amount, settlement_status=status)
+        )
+
+    return entries
 
 
 @dataclass(frozen=True)
@@ -57,6 +99,81 @@ def run_reconciliation(
     db.add(run)
     db.flush()
 
+    return _execute_run(db, run, entries)
+
+
+def request_reconciliation(
+    db: Session,
+    biller_id: UUID,
+    settlement_date: date,
+    file_name: str,
+    entries: Sequence[SettlementInput],
+) -> ReconciliationRun:
+    """Create a PENDING run and publish a reconciliation.requested event for the worker."""
+    biller = catalog.get_biller(db, biller_id)
+    run = ReconciliationRun(
+        biller_id=biller.id,
+        settlement_date=settlement_date,
+        file_name=file_name,
+        status="PENDING",
+    )
+
+    db.add(run)
+    db.flush()
+    events.publish(
+        db,
+        events.RECONCILIATION_REQUESTED,
+        {
+            "run_id": str(run.id),
+            "biller_id": str(biller.id),
+            "settlement_date": settlement_date.isoformat(),
+            "file_name": file_name,
+            "rows": [
+                {
+                    "biller_reference": entry.biller_reference,
+                    "amount": str(money(entry.amount)),
+                    "settlement_status": entry.settlement_status,
+                }
+                for entry in entries
+            ],
+        },
+    )
+
+    return run
+
+
+def handle_reconciliation_requested(db: Session, event: events.DomainEvent) -> None:
+    """Execute a queued reconciliation run idempotently when reconciliation.requested arrives."""
+    if event.event_type != events.RECONCILIATION_REQUESTED:
+        return
+
+    run_id = UUID(str(event.payload["run_id"]))
+    run = db.get(ReconciliationRun, run_id)
+
+    # Ignore unknown runs or duplicate deliveries for runs that already completed.
+    if run is None or run.status == "COMPLETED":
+        return
+
+    entries = [
+        SettlementInput(
+            biller_reference=str(item["biller_reference"]),
+            amount=Decimal(str(item["amount"])),
+            settlement_status=str(item.get("settlement_status", "RECEIVED")),
+        )
+        for item in event.payload.get("rows", [])
+    ]
+    run.status = "RUNNING"
+    db.flush()
+    _execute_run(db, run, entries)
+
+
+def _execute_run(
+    db: Session,
+    run: ReconciliationRun,
+    entries: Sequence[SettlementInput],
+) -> ReconciliationReport:
+    biller_id = run.biller_id
+    settlement_date = run.settlement_date
     matched_payment_ids: set[UUID] = set()
     rows: list[SettlementRow] = []
     discrepancies: list[Discrepancy] = []
@@ -64,7 +181,7 @@ def run_reconciliation(
     for entry in entries:
         amount = money(entry.amount)
         settlement_status = entry.settlement_status.upper()
-        payment = _find_payment(db, biller.id, entry.biller_reference)
+        payment = _find_payment(db, biller_id, entry.biller_reference)
         row = SettlementRow(
             run_id=run.id,
             biller_reference=entry.biller_reference,
@@ -104,7 +221,7 @@ def run_reconciliation(
         select(Payment)
         .join(BillerService, BillerService.id == Payment.biller_service_id)
         .where(
-            BillerService.biller_id == biller.id,
+            BillerService.biller_id == biller_id,
             Payment.status == "COMPLETED",
             func.date(Payment.created_at) == settlement_date,
         )
@@ -129,6 +246,29 @@ def run_reconciliation(
     run.status = "COMPLETED"
     run.finished_at = datetime.now(UTC)
     db.flush()
+
+    for discrepancy in discrepancies:
+        events.publish(
+            db,
+            events.DISCREPANCY_FLAGGED,
+            {
+                "run_id": str(run.id),
+                "discrepancy_id": str(discrepancy.id),
+                "discrepancy_type": discrepancy.discrepancy_type,
+                "payment_id": str(discrepancy.payment_id) if discrepancy.payment_id else None,
+            },
+        )
+
+    events.publish(
+        db,
+        events.RECONCILIATION_COMPLETED,
+        {
+            "run_id": str(run.id),
+            "biller_id": str(biller_id),
+            "row_count": len(rows),
+            "discrepancy_count": len(discrepancies),
+        },
+    )
 
     return ReconciliationReport(run=run, rows=rows, discrepancies=discrepancies)
 
@@ -233,3 +373,11 @@ def resolve_discrepancy(db: Session, discrepancy_id: UUID, actor: Actor) -> Disc
     db.flush()
 
     return discrepancy
+
+
+def register_handlers() -> None:
+    """Subscribe this module to asynchronous reconciliation requests."""
+    events.subscribe(events.RECONCILIATION_REQUESTED, handle_reconciliation_requested)
+
+
+register_handlers()
