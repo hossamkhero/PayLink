@@ -46,7 +46,7 @@ uv run ruff check . && uv run ruff format --check .
 
 ## Documentation
 
-- [docs/phase2-report.pdf](docs/phase2-report.pdf) — Phase 2 final report (source: [docs/phase2-report.typ](docs/phase2-report.typ))
+- [docs/phase2-report.typ](docs/phase2-report.typ) — Phase 2 final report source (compiled PDF & demo video submitted externally)
 - [docs/STRUCTURE.md](docs/STRUCTURE.md) — module layout and ownership boundaries
 - [docs/adr/](docs/adr/) — Architecture Decision Records (style, communication, data ownership)
 - [docs/architecture-quality-analysis.md](docs/architecture-quality-analysis.md) — performance, availability, modifiability
