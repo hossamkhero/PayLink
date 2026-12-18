@@ -1,9 +1,9 @@
 """Mock ElectroCo v2: signed REST/JSON, amounts in integer piasters."""
 
+import asyncio
 import hashlib
 import hmac
 import os
-import time
 
 from fastapi import FastAPI, Header, HTTPException, Request
 
@@ -38,7 +38,7 @@ async def pay(request: Request, x_electroco_signature: str = Header()):
     await verify(request, x_electroco_signature)
     body = await request.json()
     if os.getenv("ELECTROCO_MODE") == "delay":
-        time.sleep(float(os.getenv("ELECTROCO_DELAY_SECONDS", "12")))
+        await asyncio.sleep(float(os.getenv("ELECTROCO_DELAY_SECONDS", "12")))
     if os.getenv("ELECTROCO_MODE") == "refuse":
         return {
             "status": "failed",

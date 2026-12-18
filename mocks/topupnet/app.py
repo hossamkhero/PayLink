@@ -9,6 +9,7 @@ from fastapi import FastAPI
 
 app = FastAPI(title="Mock TopUpNet")
 topups: dict[str, dict] = {}
+_tasks: set[asyncio.Task[None]] = set()
 
 
 @app.get("/health")
@@ -25,7 +26,9 @@ def inquiry(body: dict):
 async def topup(body: dict):
     topup_id = f"TN-{uuid4().hex[:12]}"
     topups[body["reference"]] = {"status": "accepted", "topup_id": topup_id}
-    asyncio.create_task(send_callback(body, topup_id))
+    task = asyncio.create_task(send_callback(body, topup_id))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
     return {"status": "accepted", "topup_id": topup_id}
 
 
@@ -41,7 +44,7 @@ async def send_callback(body: dict, topup_id: str):
     callback_url = body.get("callback_url") or os.getenv(
         "PAYLINK_CALLBACK_URL", "http://app:8080/callbacks/topupnet"
     )
-    for _ in range(2 if os.getenv("TOPUPNET_DUPLICATE_CALLBACK", "true").lower() == "true" else 1):
+    for _ in range(2 if os.getenv("TOPUPNET_DUPLICATE_CALLBACK", "false").lower() == "true" else 1):
         try:
             async with httpx.AsyncClient(timeout=5) as client:
                 await client.post(callback_url, json=payload)
